@@ -1,0 +1,66 @@
+<!doctype html>
+<!--
+  MOT Arete: the all-in-one MOT health app (offline PWA).
+  Plain HTML/CSS/JS, no build step. All data stays in this browser on this device
+  (localStorage, mirrored to IndexedDB). No sign-in, no tracking, no network calls
+  except loading the app's own files.
+-->
+<html lang="en-GB">
+<head>
+  <meta charset="utf-8">
+  <!-- viewport-fit=cover lets the app draw under the iPhone notch; we pad with safe-area insets in CSS -->
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+  <title>MOT Arete</title>
+  <meta name="description" content="MOT Arete: your all-in-one health app. Works offline, no sign-in, data stays on your phone.">
+  <!-- iOS "Add to Home Screen" behaviour: open full-screen like an app, dark status bar, short name -->
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="Arete">
+  <meta name="theme-color" content="#f4f1ea">
+  <meta name="format-detection" content="telephone=no">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <link rel="icon" type="image/png" sizes="32x32" href="icons/favicon-32.png">
+  <link rel="manifest" href="manifest.json">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <!-- Top bar: back to home, title of the current screen, settings -->
+  <header id="top"><button id="back" data-act="home" aria-label="Back to home">‹</button><h1 id="title">MOT Arete</h1><span id="topRight"></span>
+    <button id="gear" data-act="go" data-v="settings" aria-label="Settings"><svg class="ti" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></button></header>
+
+  <!-- Main view: re-rendered by app.js for the current tab -->
+  <main id="view" aria-live="polite"></main>
+
+  <!-- Rest timer bar: sits just above the tab bar while a rest is running -->
+  <div id="restBar" hidden>
+    <div id="restFill"></div>
+    <button class="rb-btn" data-act="restAdj" data-v="-15">−15</button>
+    <div id="restClock">0:00</div>
+    <button class="rb-btn" data-act="restAdj" data-v="15">+15</button>
+    <button class="rb-btn rb-skip" data-act="restSkip">Skip</button>
+  </div>
+
+  <!-- Bottom tab bar: only shown inside the Workout section -->
+  <nav id="tabs">
+    <button data-tab="workout"><svg class="ti" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12h20M5 8v8M8 6v12M16 6v12M19 8v8"/></svg><span>Workout</span></button>
+    <button data-tab="routines"><svg class="ti" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="3" width="14" height="18" rx="2"/><path d="M9 8h6M9 12h6M9 16h4"/></svg><span>Routines</span></button>
+    <button data-tab="history"><svg class="ti" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg><span>History</span></button>
+    <button data-tab="exercises"><svg class="ti" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20l4-9 4 3 4-8 4 14"/></svg><span>Exercises</span></button>
+    <button data-tab="options"><svg class="ti" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg><span>Options</span></button>
+  </nav>
+
+  <!-- Full-screen sheet for pickers, routine builder, exercise detail -->
+  <div id="sheet" hidden><div id="sheetInner"></div></div>
+
+  <!-- Short status messages -->
+  <div id="toast" hidden></div>
+
+  <!-- Hidden file input used by Import JSON -->
+  <input type="file" id="fileIn" accept="application/json,.json,text/plain" hidden>
+
+  <noscript>MOT Arete needs JavaScript switched on.</noscript>
+  <script src="quotes.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
