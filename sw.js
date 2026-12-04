@@ -3,7 +3,7 @@
    - Serves from cache first (instant, works with no signal), and refreshes
      the cache in the background so updates arrive on the next launch.
    - Bump CACHE when files change so old caches are cleared. */
-const CACHE = "mot-arete-v1.3.0";
+const CACHE = "mot-arete-v1.3.1";
 const FILES = ["./", "./index.html", "./styles.css", "./quotes.js", "./app.js", "./manifest.json",
   "./icons/icon-192.png", "./icons/icon-512.png", "./icons/icon-maskable-512.png", "./icons/apple-touch-icon.png", "./icons/favicon-32.png"];
 

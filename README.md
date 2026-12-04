@@ -1,6 +1,6 @@
 # MOT Arete
 
-MOT Arete is an all-in-one health app that runs in your phone's or computer's web browser and works offline once it has loaded. Arete is the Greek word for excellence. Version 1.3.0.
+MOT Arete is an all-in-one health app that runs in your phone's or computer's web browser and works offline once it has loaded. Arete is the Greek word for excellence. Version 1.3.1.
 
 ## What's in it
 - **Splash and welcome**: a short Arete / by MOT opening, then **Welcome to Arete – Your All-In-One Health App** with First name, Last name and a masked six-digit PIN (placeholders only), or straight to the saved profile's home if you ticked “Stay on this profile”.
@@ -34,6 +34,9 @@ Under **Settings › Account** you can change the PIN, reset it, and set the **d
 
 If an earlier single-user copy of the app (`motarete.v1`) is found, the welcome screen says “Found your earlier workouts — they’ll be added to this profile”, and they are added to the first profile you create. If you used MOT Gym before, the app can copy that data in the same way, but only when both apps are opened in the same browser on the same site. On different sites, export a backup from MOT Gym and import that file into your profile.
 
+## Updating from 1.3.0
+A 1.3.0 profile opens as it is: nothing is removed or reshaped. This release only fixes the Welcome and My Details name boxes (and the PIN box) so iOS suggestions, autofill and paste fill the field.
+
 ## Updating from 1.2.x
 Profiles migrate on first open and nothing is removed: workouts, routines, stretching and breathing logs, My lists, kit and settings are all kept. A profile gains an empty Nutrition log and an empty Medication list, the two new Features switches default to on, and Shared device mode stays as it was (off unless you turned it on). Backups made by 1.3.0 include Nutrition and Medication; importing merges them into the open profile without losing what is there, and older backups import as before.
 
@@ -60,7 +63,7 @@ The backup is a plain `.json` file in the `jkm-gymlog` format, which is also how
 - **Mac**: in Safari choose File, then **Add to Dock**.
 
 ## For whoever hosts it
-It is plain HTML, CSS and JavaScript with no build step. Upload the folder contents as they are to any static HTTPS host, in a sub-folder such as `/mot-arete/` (all paths are relative). Files: `index.html`, `styles.css`, `app.js`, `quotes.js`, `sw.js`, `manifest.json`, `icons/`. When you change a file, change the cache name (`mot-arete-v1.3.0`) in `sw.js` so devices pick up the update. `make_icons.py` redraws the icons.
+It is plain HTML, CSS and JavaScript with no build step. Upload the folder contents as they are to any static HTTPS host, in a sub-folder such as `/mot-arete/` (all paths are relative). Files: `index.html`, `styles.css`, `app.js`, `quotes.js`, `sw.js`, `manifest.json`, `icons/`. When you change a file, change the cache name (`mot-arete-v1.3.1`) in `sw.js` so devices pick up the update. `make_icons.py` redraws the icons.
 
 To try it locally: `python3 -m http.server 8765`, then open `http://localhost:8765`.
 

@@ -7,6 +7,11 @@
      soon). Tiles are hideable. A small Switch control sits on the Me tile
      only when Shared device mode is on (off by default). Reminders sit
      below the tiles.
+   - v1.3.1: Welcome and My Details name fields live in a real form and carry
+     type, name, autocomplete and autocapitalize, so iOS QuickType, autofill
+     and paste actually fill the box. The PIN box uses autocomplete
+     new-password (new) or off (unlock), never one-time-code, and still
+     accepts only six digits.
    - v1.3.0 Nutrition: daily log and targets (calories, protein, carbs, fat,
      fibre), water, caffeine, supplements with a daily tick-off, alcohol
      (units, 14-unit guide) and a cheats and treats log. Medication is a
@@ -31,7 +36,7 @@
    ===================================================================== */
 "use strict";
 
-const APP_VERSION = "1.3.0";
+const APP_VERSION = "1.3.1";
 const KEY = "motarete.v1";
 const LEGACY_KEY = "motgym.v1";   // MOT Gym, copied in once on first launch
 const LEGACY_IDB = "motgym";
@@ -286,6 +291,35 @@ function shownDob(val) {
 }
 function dobField(dataIn, dataK, value) {
   return '<label class="muted">Date of birth<input class="f dob-in" type="text" inputmode="numeric" maxlength="8" autocomplete="off" data-in="' + dataIn + '" data-k="' + dataK + '" placeholder="dd/mm/yy" value="' + esc(shownDob(value)) + '"></label>';
+}
+/* Name and PIN fields for iOS Safari / QuickType / autofill / paste:
+   they must sit in a real <form>, and they need type, name and autocomplete.
+   Do not rebuild the field on each keystroke (that drops insertReplacementText). */
+function nameField(dataIn, dataK, value, opts) {
+  opts = opts || {};
+  const auto = opts.auto || "off";
+  const typ = opts.type || "text";
+  const name = opts.name || auto;
+  const cap = (typ === "text" && (auto === "given-name" || auto === "family-name" || auto === "name")) ? "words" : "off";
+  return '<input class="f' + (opts.cls ? " " + opts.cls : "") + '" type="' + typ + '" name="' + esc(name) + '" autocomplete="' + auto +
+    '" autocapitalize="' + cap + '" autocorrect="off" spellcheck="false" data-in="' + dataIn + '" data-k="' + dataK +
+    '" value="' + esc(value || "") + '"' +
+    (opts.ph ? ' placeholder="' + esc(opts.ph) + '"' : "") +
+    (opts.aria ? ' aria-label="' + esc(opts.aria) + '"' : "") +
+    (opts.style ? ' style="' + opts.style + '"' : "") + ">";
+}
+function pinField(dataIn, dataK, value, opts) {
+  opts = opts || {};
+  const auto = opts.auto || "off";
+  const name = opts.name || (auto === "new-password" ? "new-password" : "pin");
+  return '<input class="f pin-in" type="password" name="' + esc(name) + '" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="' + auto +
+    '" autocapitalize="off" autocorrect="off" spellcheck="false" data-in="' + dataIn + '" data-k="' + dataK +
+    '" value="' + esc(value || "") + '" placeholder="••••••" aria-label="' + esc(opts.aria || "6-digit PIN") + '">';
+}
+function maskPinField(el) {
+  const v = String(el.value || "").replace(/\D/g, "").slice(0, 6);
+  if (el.value !== v) el.value = v;
+  return v;
 }
 const DOB_HINT = "Shown as dd/mm/yy. Type the six digits and the slashes are added for you.";
 function ageYears(iso, at) {
@@ -562,7 +596,7 @@ function vPicker() {
   const f = ui.picker || (ui.picker = { first: "", last: "", pin: "", stay: true });
   const list = meta.profiles || [];
   const canCancel = !!(ui.currentUnlocked && meta.currentId);
-  const pinBox = (k, val, auto) => '<input class="f pin-in" type="password" inputmode="numeric" maxlength="6" autocomplete="' + auto + '" data-in="picker" data-k="' + k + '" value="' + esc(val || "") + '" placeholder="••••••" aria-label="6-digit PIN">';
+  const pinBox = (k, val, auto, name) => pinField("picker", k, val, { auto: auto, name: name });
   let h = "";
   if (list.length && !ui.adding) {
     h += '<div class="card"><div class="h3">Who is this for?</div><div class="muted">Choose a profile on this device. Each person has their own data.</div>';
@@ -573,12 +607,12 @@ function vPicker() {
     h += "</div>";
     if (ui.unlockId) {
       const p = list.find((x) => x.id === ui.unlockId) || {};
-      h += '<div class="card" style="border-color:var(--acc)"><div class="h3">' + esc(p.name || "Profile") + "</div>" + pinBox("code", f.code, "off");
+      h += '<form class="id-form" action="#" method="post" autocomplete="off" data-submit="unlockGo"><div class="card" style="border-color:var(--acc)"><div class="h3">' + esc(p.name || "Profile") + "</div>" + pinBox("code", f.code, "off", "pin");
       if (!p.hasPin) h += '<div class="muted" style="margin-top:6px">Your PIN is your date of birth as six digits (ddmmyy) until you set your own.</div>';
       h += '<label class="toggle stay-tick" style="width:100%;margin-top:10px"><span class="grow">Stay on this profile</span><input type="checkbox" data-in="picker" data-k="stay"' + (f.stay !== false ? " checked" : "") + ' style="width:22px;height:22px"></label>' +
         '<div class="muted">If this profile uses Shared device mode, the list is shown every time and this tick is ignored.</div>' +
-        '<button class="btn pri big block" data-act="unlockGo">Open profile</button>' +
-        '<button class="btn block" data-act="pickCancel">Cancel</button></div>';
+        '<button type="submit" class="btn pri big block" data-act="unlockGo">Open profile</button>' +
+        '<button type="button" class="btn block" data-act="pickCancel">Cancel</button></div></form>';
     }
     h += '<button class="btn block" data-act="addProfile">Add another person</button>';
     if (canCancel) h += '<button class="btn block" data-act="pickerBack">Back</button>';
@@ -588,14 +622,16 @@ function vPicker() {
   /* create / add form: first name, last name, PIN. Nothing else. */
   h += '<div class="welcome"><h2>' + (list.length ? "Add a person" : "Welcome to Arete") + "</h2>" + (list.length ? "" : '<div class="welcome-sub">Your All-In-One Health App</div>') + "</div>";
   if (pendingLegacy && !list.length) h += '<div class="found-line">Found your earlier workouts — they’ll be added to this profile</div>';
-  h += '<div class="card"><input class="f" data-in="picker" data-k="first" value="' + esc(f.first || "") + '" placeholder="First name" aria-label="First name" autocomplete="given-name">' +
-    '<input class="f" style="margin-top:8px" data-in="picker" data-k="last" value="' + esc(f.last || "") + '" placeholder="Last name" aria-label="Last name" autocomplete="family-name">' +
-    '<div style="margin-top:8px">' + pinBox("pin", f.pin, "new-password") + "</div></div>";
+  h += '<form class="id-form" action="#" method="post" autocomplete="on" data-submit="createProfile">';
+  h += '<div class="card">' +
+    nameField("picker", "first", f.first, { auto: "given-name", ph: "First name", aria: "First name" }) +
+    nameField("picker", "last", f.last, { auto: "family-name", ph: "Last name", aria: "Last name", style: "margin-top:8px" }) +
+    '<div style="margin-top:8px">' + pinBox("pin", f.pin, "new-password", "new-password") + "</div></div>";
   h += '<label class="toggle stay-tick" style="width:100%"><span class="grow">Stay on this profile</span><input type="checkbox" data-in="picker" data-k="stay"' + (f.stay !== false ? " checked" : "") + ' style="width:22px;height:22px"></label>';
-  h += '<button class="btn pri big block" data-act="createProfile">Create profile</button>';
-  h += '<button class="btn block" data-act="importForNew">I have a backup to import</button>';
-  if (list.length) h += '<button class="btn block" data-act="pickCancel">Cancel</button>';
-  h += '<div class="muted" style="margin-top:10px;text-align:center">Arete ' + APP_VERSION + "</div>";
+  h += '<button type="submit" class="btn pri big block" data-act="createProfile">Create profile</button>';
+  h += '<button type="button" class="btn block" data-act="importForNew">I have a backup to import</button>';
+  if (list.length) h += '<button type="button" class="btn block" data-act="pickCancel">Cancel</button>';
+  h += '<div class="muted" style="margin-top:10px;text-align:center">Arete ' + APP_VERSION + "</div></form>";
   return h;
 }
 
@@ -736,28 +772,29 @@ function vSettingsHome() {
 function vMyDetails() {
   const p = db.profile || defaultProfile();
   return '<div class="card"><div class="h3">My Details</div><div class="muted">Optional, and stored only on this device for this profile. Nothing is sent anywhere.</div>' +
-    '<label class="muted" style="display:block;margin-top:8px">First name<input class="f" data-in="prof" data-k="firstName" value="' + esc(p.firstName || "") + '" autocomplete="off"></label>' +
-    '<label class="muted" style="display:block;margin-top:8px">Last name<input class="f" data-in="prof" data-k="lastName" value="' + esc(p.lastName || "") + '" autocomplete="off"></label>' +
-    '<label class="muted" style="display:block;margin-top:8px">Phone<input class="f" type="tel" data-in="prof" data-k="phone" value="' + esc(p.phone || "") + '" autocomplete="off"></label>' +
-    '<label class="muted" style="display:block;margin-top:8px">Email<input class="f" type="email" data-in="prof" data-k="email" value="' + esc(p.email || "") + '" autocomplete="off"></label></div>';
+    '<form class="id-form" action="#" method="post" autocomplete="on">' +
+    '<label class="muted" style="display:block;margin-top:8px">First name' + nameField("prof", "firstName", p.firstName, { auto: "given-name" }) + "</label>" +
+    '<label class="muted" style="display:block;margin-top:8px">Last name' + nameField("prof", "lastName", p.lastName, { auto: "family-name" }) + "</label>" +
+    '<label class="muted" style="display:block;margin-top:8px">Phone' + nameField("prof", "phone", p.phone, { type: "tel", auto: "tel", name: "tel" }) + "</label>" +
+    '<label class="muted" style="display:block;margin-top:8px">Email' + nameField("prof", "email", p.email, { type: "email", auto: "email", name: "email" }) + "</label></form></div>";
 }
 
 function vAccount() {
   const p = db.profile || defaultProfile();
   const hasPin = !!(p.pin && p.pin.hash), hasAdmin = !!(meta.adminPin && meta.adminPin.hash);
-  const pin = (k, label, auto) => '<label class="muted" style="display:block;margin-top:8px">' + label + '<input class="f pin-in" type="password" inputmode="numeric" maxlength="6" autocomplete="' + (auto || "off") + '" data-in="secForm" data-k="' + k + '" value="" placeholder="••••••"></label>';
+  const pin = (k, label, auto, name) => '<label class="muted" style="display:block;margin-top:8px">' + label + pinField("secForm", k, "", { auto: auto || "off", name: name, aria: label }) + "</label>";
   let h = '<div class="card"><div class="h3">PIN</div>' +
     "<div>" + (hasPin ? "This profile opens with the 6-digit PIN you chose." : "This profile opens with your date of birth as six digits (ddmmyy) until you choose a PIN.") + " A PIN is stored only as a salted SHA-256 hash on this device. The digits themselves are never saved.</div></div>";
-  h += '<div class="card"><div class="h3">Change PIN</div>' + pin("current", "Current PIN") + pin("next", "New 6-digit PIN", "new-password") + pin("next2", "Confirm new PIN", "new-password") +
-    '<button class="btn pri block" data-act="changeCode" style="margin-top:10px">Save new PIN</button></div>';
-  h += '<div class="card"><div class="h3">Reset PIN</div>' +
+  h += '<form class="id-form" action="#" method="post" autocomplete="off"><div class="card"><div class="h3">Change PIN</div>' + pin("current", "Current PIN", "off", "current-pin") + pin("next", "New 6-digit PIN", "new-password", "new-password") + pin("next2", "Confirm new PIN", "new-password", "new-password-confirm") +
+    '<button type="button" class="btn pri block" data-act="changeCode" style="margin-top:10px">Save new PIN</button></div></form>';
+  h += '<form class="id-form" action="#" method="post" autocomplete="off"><div class="card"><div class="h3">Reset PIN</div>' +
     "<div>Sets this profile’s PIN back to its date of birth (ddmmyy). This needs the device admin PIN, not the profile PIN.</div>" +
     (p.dob ? "" : '<div class="muted" style="margin-top:6px">Add a date of birth under Me › Profile first, so there is something to reset to.</div>') +
-    pin("admin", "Device admin PIN") + '<button class="btn block" data-act="resetCode" style="margin-top:10px">Reset PIN to date of birth</button></div>';
-  h += '<div class="card"><div class="h3">Admin PIN</div>' +
+    pin("admin", "Device admin PIN", "off", "admin-pin") + '<button type="button" class="btn block" data-act="resetCode" style="margin-top:10px">Reset PIN to date of birth</button></div></form>';
+  h += '<form class="id-form" action="#" method="post" autocomplete="off"><div class="card"><div class="h3">Admin PIN</div>' +
     "<div>" + (hasAdmin ? "Used only to reset a profile PIN on this device. Stored as a salted hash." : "Not set yet. Choose one now: it is needed to reset a PIN on this device. Stored as a salted hash, never as the digits.") + "</div>" +
-    (hasAdmin ? pin("adminCur", "Current admin PIN") : "") + pin("adminNew", hasAdmin ? "New 6-digit admin PIN" : "6-digit admin PIN", "new-password") + pin("adminNew2", "Confirm admin PIN", "new-password") +
-    '<button class="btn block" data-act="changeAdmin" style="margin-top:10px">' + (hasAdmin ? "Save admin PIN" : "Set admin PIN") + "</button></div>";
+    (hasAdmin ? pin("adminCur", "Current admin PIN", "off", "admin-pin-current") : "") + pin("adminNew", hasAdmin ? "New 6-digit admin PIN" : "6-digit admin PIN", "new-password", "new-admin-pin") + pin("adminNew2", "Confirm admin PIN", "new-password", "new-admin-pin-confirm") +
+    '<button type="button" class="btn block" data-act="changeAdmin" style="margin-top:10px">' + (hasAdmin ? "Save admin PIN" : "Set admin PIN") + "</button></div></form>";
   /* TODO(Phase 2): email-based self-reset needs a server. See README “Phase 2: cloud accounts”. Do not wire this to a mail sender. */
   h += '<div class="card"><div class="h3">Reset by email</div><div class="muted">Not available yet: it would need a server, and this build stays on your device.</div>' +
     '<button class="btn block" data-act="emailResetStub" disabled>Reset by email (not available)</button>' +
@@ -2838,6 +2875,7 @@ const IN = {
     if (k === "stay") ui.picker.stay = el.checked;
     else {
       if (el.classList.contains("dob-in")) maskDobField(el);
+      if (el.classList.contains("pin-in")) maskPinField(el);
       ui.picker[k] = el.value;
     }
   },
@@ -2858,6 +2896,7 @@ const IN = {
   secForm: (el) => {
     ui.secForm = ui.secForm || {};
     if (el.classList.contains("dob-in")) maskDobField(el);
+    if (el.classList.contains("pin-in")) maskPinField(el);
     ui.secForm[el.dataset.k] = el.value;
   },
   featNum: (el) => {
@@ -3244,6 +3283,7 @@ function wire() {
     if (tabBtn) { ui.sec = "workout"; ui.tab = tabBtn.dataset.tab; ui.arm = null; ui.more = null; closeSheet(); render(); window.scrollTo(0, 0); return; }
     bumpActive();
     const el = e.target.closest("[data-act]");
+    if (el && el.getAttribute("type") === "submit" && el.closest("form")) return;
     if (el && A[el.dataset.act] && !el.disabled) {
       const r = A[el.dataset.act](el);
       if (r && r.then) r.catch((err) => { console.error(err); toast("Something went wrong"); });
@@ -3251,10 +3291,20 @@ function wire() {
   });
   document.addEventListener("touchstart", unlockAudio, { passive: true, once: true });
   document.addEventListener("input", (e) => { const el = e.target.closest("[data-in]"); if (el && IN[el.dataset.in]) IN[el.dataset.in](el); });
-  // the Deload settings re-render when you leave the box
+  document.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const act = e.target && e.target.getAttribute && e.target.getAttribute("data-submit");
+    if (act && A[act]) {
+      const r = A[act](e.target);
+      if (r && r.then) r.catch((err) => { console.error(err); toast("Something went wrong"); });
+    }
+  });
+  // the Deload settings re-render when you leave the box. Sync first so an
+  // iOS autofill that only fires 'change' is not wiped by the re-render.
   document.addEventListener("change", (e) => {
-    const el = e.target;
-    if (!el.dataset) return;
+    const el = (e.target.closest && e.target.closest("[data-in]")) || e.target;
+    if (!el || !el.dataset) return;
+    if (el.dataset.in && IN[el.dataset.in]) IN[el.dataset.in](el);
     if (el.dataset.in === "setting" || el.dataset.in === "prof" || el.dataset.in === "featNum") render();
     if (el.dataset.in === "picker" && el.dataset.k === "stay") render();
     if (el.dataset.in === "setup" && el.dataset.k === "loadProg") { ui.setup = ui.setup || {}; ui.setup.loadProg = el.checked; }
