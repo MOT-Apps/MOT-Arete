@@ -9,7 +9,7 @@
      to update"; that message is SKIP_WAITING. Activate claims clients and
      deletes old caches.
    - Bump CACHE when files change so old caches are cleared. */
-const CACHE = "mot-arete-v1.3.2";
+const CACHE = "mot-arete-v1.3.3";
 const FILES = ["./", "./index.html", "./styles.css", "./quotes.js", "./app.js", "./manifest.json",
   "./icons/icon-192.png", "./icons/icon-512.png", "./icons/icon-maskable-512.png", "./icons/apple-touch-icon.png", "./icons/favicon-32.png"];
 

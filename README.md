@@ -1,6 +1,6 @@
 # MOT Arete
 
-MOT Arete is an all-in-one health app that runs in your phone's or computer's web browser and works offline once it has loaded. Arete is the Greek word for excellence. Version 1.3.2.
+MOT Arete is an all-in-one health app that runs in your phone's or computer's web browser and works offline once it has loaded. Arete is the Greek word for excellence. Version 1.3.3.
 
 ## What's in it
 - **Splash and welcome**: a short Arete / by MOT opening, then **Welcome to Arete – Your All-In-One Health App** with First name, Last name and a masked six-digit PIN (placeholders only), or straight to the saved profile's home if you ticked “Stay on this profile”.
@@ -34,6 +34,9 @@ Under **Settings › Account** you can change the PIN, reset it, and set the **d
 
 If an earlier single-user copy of the app (`motarete.v1`) is found, the welcome screen says “Found your earlier workouts — they’ll be added to this profile”, and they are added to the first profile you create. If you used MOT Gym before, the app can copy that data in the same way, but only when both apps are opened in the same browser on the same site. On different sites, export a backup from MOT Gym and import that file into your profile.
 
+## Updating from 1.3.2
+A 1.3.2 profile opens as it is. This release only changes how the Welcome and My Details forms are built so Safari can classify the name boxes for AutoFill: the contact fields sit alone in their own form with real labels, the PIN is its own form and is a masked text box rather than a password field, and the name boxes no longer carry autocorrect or spellcheck attributes (which hide the QuickType bar on iOS).
+
 ## Updating from 1.3.1
 A 1.3.1 profile opens as it is. This release stops the Welcome and My Details name boxes from being rebuilt when you leave the field, when a suggestion is tapped, or when the keyboard resizes the viewport, so iOS QuickType can fill the last name. It also changes how the installed app picks up a new version: the home page and app code are fetched from the network when you have a signal, the service worker is checked on every launch and when you come back to the app, and a “New version ready – tap to update” banner appears if a new version is waiting. The version at the bottom of the Welcome and Settings screens is the one actually running.
 
@@ -66,7 +69,7 @@ The backup is a plain `.json` file in the `jkm-gymlog` format, which is also how
 - **Mac**: in Safari choose File, then **Add to Dock**.
 
 ## For whoever hosts it
-It is plain HTML, CSS and JavaScript with no build step. Upload the folder contents as they are to any static HTTPS host, in a sub-folder such as `/mot-arete/` (all paths are relative). Files: `index.html`, `styles.css`, `app.js`, `quotes.js`, `sw.js`, `manifest.json`, `icons/`. When you change a file, change the cache name (`mot-arete-v1.3.2`) in `sw.js` so devices pick up the update. `make_icons.py` redraws the icons.
+It is plain HTML, CSS and JavaScript with no build step. Upload the folder contents as they are to any static HTTPS host, in a sub-folder such as `/mot-arete/` (all paths are relative). Files: `index.html`, `styles.css`, `app.js`, `quotes.js`, `sw.js`, `manifest.json`, `icons/`. When you change a file, change the cache name (`mot-arete-v1.3.3`) in `sw.js` so devices pick up the update. The icons are plain PNGs; the script that drew them is not shipped with the app.
 
 To try it locally: `python3 -m http.server 8765`, then open `http://localhost:8765`.
 

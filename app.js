@@ -7,6 +7,11 @@
      soon). Tiles are hideable. A small Switch control sits on the Me tile
      only when Shared device mode is on (off by default). Reminders sit
      below the tiles.
+   - v1.3.3: Safari AutoFill classification. The Welcome contact form has
+     only First name and Last name (real labels, matching id/name/autocomplete,
+     no autocorrect/spellcheck attributes, which hide the QuickType bar). The
+     PIN is in its own form and is a masked text box, not a password field,
+     so Safari does not treat the page as a sign-up form.
    - v1.3.2: typing, blur, change, iOS QuickType and a keyboard/viewport
      resize never rebuild the Welcome or My Details fields, so the same
      input node stays in the document and the keyboard stays open.
@@ -39,7 +44,7 @@
    ===================================================================== */
 "use strict";
 
-const APP_VERSION = "1.3.2";
+const APP_VERSION = "1.3.3";
 const KEY = "motarete.v1";
 const LEGACY_KEY = "motgym.v1";   // MOT Gym, copied in once on first launch
 const LEGACY_IDB = "motgym";
@@ -303,19 +308,27 @@ function nameField(dataIn, dataK, value, opts) {
   const auto = opts.auto || "off";
   const typ = opts.type || "text";
   const name = opts.name || auto;
+  const id = opts.id || name;
   const cap = (typ === "text" && (auto === "given-name" || auto === "family-name" || auto === "name")) ? "words" : "off";
-  return '<input class="f' + (opts.cls ? " " + opts.cls : "") + '" type="' + typ + '" name="' + esc(name) + '" autocomplete="' + auto +
-    '" autocapitalize="' + cap + '" autocorrect="off" spellcheck="false" data-in="' + dataIn + '" data-k="' + dataK +
+  /* No autocorrect / spellcheck attributes here: on iOS they hide the QuickType bar. */
+  return '<input class="f' + (opts.cls ? " " + opts.cls : "") + '" type="' + typ + '" id="' + esc(id) + '" name="' + esc(name) + '" autocomplete="' + auto +
+    '" autocapitalize="' + cap + '" data-in="' + dataIn + '" data-k="' + dataK +
     '" value="' + esc(value || "") + '"' +
     (opts.ph ? ' placeholder="' + esc(opts.ph) + '"' : "") +
     (opts.aria ? ' aria-label="' + esc(opts.aria) + '"' : "") +
     (opts.style ? ' style="' + opts.style + '"' : "") + ">";
 }
+/* A real <label for>, visually hidden (the placeholder is what people see). */
+function srLabel(id, text) { return '<label class="sr" for="' + esc(id) + '">' + esc(text) + "</label>"; }
 function pinField(dataIn, dataK, value, opts) {
   opts = opts || {};
   const auto = opts.auto || "off";
   const name = opts.name || (auto === "new-password" ? "new-password" : "pin");
-  return '<input class="f pin-in" type="password" name="' + esc(name) + '" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="' + auto +
+  const idAttr = opts.id ? ' id="' + esc(opts.id) + '"' : "";
+  /* mask: a plain text box drawn as dots (CSS), so Safari does not see a
+     password field and treat the page as a sign-up / login form. */
+  const typ = opts.mask ? "text" : "password";
+  return '<input class="f pin-in' + (opts.mask ? " pin-mask" : "") + '" type="' + typ + '"' + idAttr + ' name="' + esc(name) + '" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="' + auto +
     '" autocapitalize="off" autocorrect="off" spellcheck="false" data-in="' + dataIn + '" data-k="' + dataK +
     '" value="' + esc(value || "") + '" placeholder="••••••" aria-label="' + esc(opts.aria || "6-digit PIN") + '">';
 }
@@ -529,7 +542,15 @@ function lockToPicker(msg) {
   render();
 }
 
+function syncPickerFromDom() {
+  const f = ui.picker = ui.picker || {};
+  [["first", "given-name"], ["last", "family-name"], ["pin", "welcome-pin"]].forEach(([k, id]) => {
+    const el = document.getElementById(id);
+    if (el && el.getAttribute("data-in") === "picker" && !String(f[k] || "") && el.value) f[k] = el.value;
+  });
+}
 async function createProfileFromForm(andImport) {
+  syncPickerFromDom();
   const f = ui.picker || {};
   const first = String(f.first || "").trim(), last = String(f.last || "").trim();
   if (!first) { toast("Enter your first name"); return false; }
@@ -625,13 +646,18 @@ function vPicker() {
   /* create / add form: first name, last name, PIN. Nothing else. */
   h += '<div class="welcome"><h2>' + (list.length ? "Add a person" : "Welcome to Arete") + "</h2>" + (list.length ? "" : '<div class="welcome-sub">Your All-In-One Health App</div>') + "</div>";
   if (pendingLegacy && !list.length) h += '<div class="found-line">Found your earlier workouts — they’ll be added to this profile</div>';
-  h += '<form class="id-form" action="#" method="post" autocomplete="on" data-submit="createProfile">';
+  /* Two forms in one card: contact fields alone (no password), PIN on its own.
+     The Create button is a submit button for the contact form. */
   h += '<div class="card">' +
-    nameField("picker", "first", f.first, { auto: "given-name", ph: "First name", aria: "First name" }) +
-    nameField("picker", "last", f.last, { auto: "family-name", ph: "Last name", aria: "Last name", style: "margin-top:8px" }) +
-    '<div style="margin-top:8px">' + pinBox("pin", f.pin, "new-password", "new-password") + "</div></div>";
+    '<form id="welcomeContact" class="id-form" action="#" method="post" autocomplete="on" data-submit="createProfile">' +
+    srLabel("given-name", "First name") + nameField("picker", "first", f.first, { auto: "given-name", id: "given-name", ph: "First name", aria: "First name" }) +
+    srLabel("family-name", "Last name") + nameField("picker", "last", f.last, { auto: "family-name", id: "family-name", ph: "Last name", aria: "Last name", style: "margin-top:8px" }) +
+    "</form>" +
+    '<form id="welcomePin" class="id-form" action="#" method="post" autocomplete="off" data-submit="createProfile" style="margin-top:8px">' +
+    srLabel("welcome-pin", "6-digit PIN") + pinField("picker", "pin", f.pin, { auto: "off", name: "pin", id: "welcome-pin", mask: true }) +
+    "</form></div>";
   h += '<label class="toggle stay-tick" style="width:100%"><span class="grow">Stay on this profile</span><input type="checkbox" data-in="picker" data-k="stay"' + (f.stay !== false ? " checked" : "") + ' style="width:22px;height:22px"></label>';
-  h += '<button type="submit" class="btn pri big block" data-act="createProfile">Create profile</button>';
+  h += '<button type="submit" form="welcomeContact" class="btn pri big block" data-act="createProfile">Create profile</button>';
   h += '<button type="button" class="btn block" data-act="importForNew">I have a backup to import</button>';
   if (list.length) h += '<button type="button" class="btn block" data-act="pickCancel">Cancel</button>';
   h += '<div class="muted" style="margin-top:10px;text-align:center">Arete ' + APP_VERSION + "</div></form>";
@@ -776,10 +802,10 @@ function vMyDetails() {
   const p = db.profile || defaultProfile();
   return '<div class="card"><div class="h3">My Details</div><div class="muted">Optional, and stored only on this device for this profile. Nothing is sent anywhere.</div>' +
     '<form class="id-form" action="#" method="post" autocomplete="on">' +
-    '<label class="muted" style="display:block;margin-top:8px">First name' + nameField("prof", "firstName", p.firstName, { auto: "given-name" }) + "</label>" +
-    '<label class="muted" style="display:block;margin-top:8px">Last name' + nameField("prof", "lastName", p.lastName, { auto: "family-name" }) + "</label>" +
-    '<label class="muted" style="display:block;margin-top:8px">Phone' + nameField("prof", "phone", p.phone, { type: "tel", auto: "tel", name: "tel" }) + "</label>" +
-    '<label class="muted" style="display:block;margin-top:8px">Email' + nameField("prof", "email", p.email, { type: "email", auto: "email", name: "email" }) + "</label></form></div>";
+    '<label class="muted" for="given-name" style="display:block;margin-top:8px">First name' + nameField("prof", "firstName", p.firstName, { auto: "given-name", id: "given-name" }) + "</label>" +
+    '<label class="muted" for="family-name" style="display:block;margin-top:8px">Last name' + nameField("prof", "lastName", p.lastName, { auto: "family-name", id: "family-name" }) + "</label>" +
+    '<label class="muted" for="tel" style="display:block;margin-top:8px">Phone' + nameField("prof", "phone", p.phone, { type: "tel", auto: "tel", name: "tel", id: "tel" }) + "</label>" +
+    '<label class="muted" for="email" style="display:block;margin-top:8px">Email' + nameField("prof", "email", p.email, { type: "email", auto: "email", name: "email", id: "email" }) + "</label></form></div>";
 }
 
 function vAccount() {
@@ -3302,7 +3328,7 @@ function wire() {
     if (tabBtn) { ui.sec = "workout"; ui.tab = tabBtn.dataset.tab; ui.arm = null; ui.more = null; closeSheet(); render(); window.scrollTo(0, 0); return; }
     bumpActive();
     const el = e.target.closest("[data-act]");
-    if (el && el.getAttribute("type") === "submit" && el.closest("form")) return;
+    if (el && el.getAttribute("type") === "submit" && (el.form || el.closest("form"))) return; // the form's submit event handles it
     if (el && A[el.dataset.act] && !el.disabled) {
       const r = A[el.dataset.act](el);
       if (r && r.then) r.catch((err) => { console.error(err); toast("Something went wrong"); });
