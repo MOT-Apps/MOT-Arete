@@ -203,8 +203,8 @@ body.setup-mode #tabs, body.setup-mode #restBar { display: none !important; }
 #back { grid-column: 1; grid-row: 1; justify-self: start; }
 #gear { grid-column: 3; grid-row: 1; justify-self: end; }
 #gear .ti { width: 24px; height: 24px; }
-body.at-home #back, body.setup-mode #back, body.setup-mode #gear, body[data-sec="settings"] #gear { visibility: hidden; }
-body.at-home #topRight, body.setup-mode #topRight { display: none; }
+body.at-home #back, body.setup-mode #back, body.setup-mode #gear, body.picker-mode #back, body.picker-mode #gear, body[data-sec="settings"] #gear { visibility: hidden; }
+body.at-home #topRight, body.setup-mode #topRight, body.picker-mode #topRight { display: none; }
 body[data-sec="workout"] #topRight { display: none; }
 body.nobar { padding-bottom: calc(var(--safeB) + 28px); }
 body.nobar #tabs { display: none; }
@@ -240,3 +240,34 @@ ul.plan { margin: 0; padding-left: 20px; text-align: left; line-height: 1.5; }
 .chart line[stroke="#262b33"] { stroke: var(--line); }
 .stat { background: var(--card2); }
 details > summary { color: var(--acc); }
+
+/* splash */
+#splash { position: fixed; inset: 0; z-index: 80; background: var(--bg); display: flex; align-items: center; justify-content: center; transition: opacity .4s ease; }
+#splash.hide { opacity: 0; pointer-events: none; }
+#splash.gone, #splash[hidden] { display: none; }
+.splash-inner { text-align: center; padding: 24px; }
+.splash-inner img { display: block; margin: 0 auto 18px; border-radius: 22px; box-shadow: 0 8px 24px rgba(31, 58, 110, .18); }
+.splash-name { font-family: var(--serif); font-size: 58px; font-weight: 700; color: var(--acc); letter-spacing: .02em; line-height: 1; }
+.splash-by { margin-top: 10px; font-family: var(--serif); font-size: 18px; color: var(--bronze); letter-spacing: .16em; }
+body.splash-on #top, body.splash-on #view, body.splash-on #tabs, body.splash-on #restBar { visibility: hidden; }
+
+/* home heading + stoic card */
+.home-brand { font-family: var(--serif); font-size: 20px; font-weight: 700; color: var(--acc); margin-top: 8px; line-height: 1.25; }
+.home-who { display: inline-block; margin-top: 8px; background: none; border: 0; color: var(--acc); font: inherit; font-weight: 700; font-size: 16px; padding: 4px 8px; }
+.home-who .muted { font-weight: 500; font-size: 13px; }
+.q-src { margin-top: 2px; font-size: 12.5px; color: var(--muted); }
+.card.quote .q-by { margin-top: 10px; font-weight: 800; font-size: 14px; color: var(--acc); }
+
+/* profile / me / nudges */
+.reason { font-size: 12.5px; color: var(--muted); margin: 2px 0 0; line-height: 1.35; }
+.me-stats-h { margin: 22px 4px 10px; }
+.card.nudge { border-color: var(--acc); }
+.stay-tick { margin: 8px 0 12px; }
+select.f { appearance: auto; }
+
+/* slim home nudges: one line + dismiss, not a tall card */
+.nudge-slim { display: flex; align-items: stretch; gap: 0; margin: 0 0 10px; border: 1px solid var(--line); border-radius: 14px; background: var(--card); overflow: hidden; }
+.nudge-slim .nudge-go { flex: 1; display: flex; align-items: center; gap: 8px; text-align: left; background: none; border: 0; color: var(--acc); font: inherit; font-weight: 700; font-size: 14px; padding: 10px 12px; min-height: 44px; }
+.nudge-slim .nudge-chev { margin-left: auto; font-size: 18px; font-weight: 500; color: var(--bronze); }
+.nudge-slim .nudge-x { width: 44px; border: 0; border-left: 1px solid var(--line); background: var(--card2); color: var(--muted); font-size: 22px; line-height: 1; }
+.nudge-slim[data-nudge="backup"] { border-color: var(--bronze); }

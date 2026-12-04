@@ -1,26 +1,29 @@
 /* =====================================================================
    MOT Arete: the all-in-one MOT health app (offline PWA), plain JavaScript.
    ---------------------------------------------------------------------
-   - Home screen of section tiles: Workout, Stats, and Breathe / Meditate /
-     Sleep (coming soon). Optional Daily Stoic line from quotes.js.
-   - One data object ("db") in format "jkm-gymlog", schema 1 (interchange
-     name kept so MOT Gym and older Gym Log Page backups still import).
-   - Saved to localStorage ("motarete.v1") on every change and mirrored to
-     IndexedDB as a second copy. No network, no accounts, no analytics.
-   - First launch copies any earlier MOT Gym data (motgym.v1 / motgym) in when
-     both apps share the same site and browser; the old copy is left untouched.
-     Published at different sites, data is moved with a backup export/import.
+   - Home screen of section tiles: Workout, Me (profile + stats), and
+     Breathe / Meditate / Sleep (coming soon, hideable). Optional Daily
+     Stoic line from quotes.js (no title; author and source under the quote).
+   - Several profiles per device, each with its own data under
+     motarete.prof.<id>. A device registry lives at motarete.meta.v1.
+     Existing single-user motarete.v1 data is absorbed into the first
+     profile created. MOT Gym (motgym.v1) is copied in the same way when
+     both apps share the same origin; otherwise use a backup export/import.
+   - A profile is opened with its date of birth, or a 6-digit code stored
+     only as a salted SHA-256 hash (never the plain digits). A device
+     admin PIN (also a salted hash, set when the first profile is created)
+     can reset a code back to date of birth.
    - The UI is rebuilt from state with render(); clicks are handled by one
      delegated listener using data-act="..." attributes; typing in inputs
      updates state directly (no re-render) so the keyboard stays open.
    ===================================================================== */
 "use strict";
 
-const APP_VERSION = "1.0.0";
+const APP_VERSION = "1.1.0";
 const KEY = "motarete.v1";
 const LEGACY_KEY = "motgym.v1";   // MOT Gym, copied in once on first launch
 const LEGACY_IDB = "motgym";
-const REST_KEY = KEY + ".rest";    // running rest timer (survives app close)
+/* KEY is the old single-user store, read once and absorbed into the first profile. */
 
 /* ---------------- exercise library (same ids as the Page) ---------------- */
 const PARTS = ["Chest", "Back", "Legs", "Shoulders", "Arms", "Core", "Cardio", "Other"];
@@ -66,7 +69,9 @@ function seedExercises() {
 function defaults() {
   return { app: "MOT Arete", format: "jkm-gymlog", schema: 1, units: { weight: "kg", distance: "km", length: "cm" },
     settings: { rest: 150, sound: true, vibrate: true, theme: "dark", awake: true, rpe: false, blockStart: "", deloadEvery: 6, lastBackup: null, bar: 20,
-      displayName: "", z2lo: 115, z2hi: 128, z2target: 210, stoic: true, setupDone: false, progLoaded: false },
+      displayName: "", z2lo: 115, z2hi: 128, z2target: 210, stoic: true, setupDone: false, progLoaded: false,
+      features: defaultFeatures(), installNudgeDismissed: false, backupNudgeDismissed: false },
+    profile: defaultProfile(),
     exercises: seedExercises(), workouts: [], templates: [], body: [], bp: [], kit: [], active: null, rest: null };
 }
 /* Make any loaded/imported object safe to use (fills gaps, adds new seed exercises). */
@@ -78,6 +83,11 @@ function migrate(j) {
   if (j.settings.z2target == null) j.settings.z2target = 210;
   if (j.settings.stoic == null) j.settings.stoic = true;
   if (j.settings.z2hi == null) j.settings.z2hi = 128;
+  j.profile = Object.assign(defaultProfile(), j.profile || {});
+  j.settings.features = Object.assign(defaultFeatures(), j.settings.features || {});
+  if (j.settings.stoic === false) j.settings.features.stoic = false;
+  if (j.settings.installNudgeDismissed == null) j.settings.installNudgeDismissed = false;
+  if (j.settings.backupNudgeDismissed == null) j.settings.backupNudgeDismissed = false;
   if (j.workouts.length || j.templates.length || (j.bp && j.bp.length) || j.settings.setupDone) j.settings.setupDone = true;
   const have = new Set(j.exercises.map((e) => e.id));
   d.exercises.forEach((e) => { if (!have.has(e.id)) j.exercises.push(e); });
@@ -89,8 +99,10 @@ function migrate(j) {
 
 /* ---------------- storage: localStorage + IndexedDB mirror ---------------- */
 let db;
+let meta = emptyMeta();
+let pendingLegacy = null;
 let saveTimer = null;
-function lsLoad(key) { try { const r = localStorage.getItem(key || KEY); return r ? migrate(JSON.parse(r)) : null; } catch (e) { return null; } }
+function lsLoad(key) { try { const r = localStorage.getItem(key); return r ? migrate(JSON.parse(r)) : null; } catch (e) { return null; } }
 /* One-off copy of MOT Gym data, only when it is already in this browser on this site (same origin). The old copy is never changed. Different sites (for example mix-jkm.github.io and mot-apps.github.io) do not share storage, so a backup export/import is used there. */
 async function loadLegacy() {
   let d = lsLoad(LEGACY_KEY);
@@ -118,12 +130,653 @@ function idb(mode, fn, name) {
 }
 /* Save now to localStorage; IndexedDB copy is written a moment later. */
 function save() {
-  try { localStorage.setItem(KEY, JSON.stringify(db)); } catch (e) { toast("Could not save: storage full or blocked"); }
+  if (!meta.currentId || !db) return;
+  const k = profileKey(meta.currentId);
+  try { localStorage.setItem(k, JSON.stringify(db)); } catch (e) { toast("Could not save: storage full or blocked"); }
   clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => idb("readwrite", (st) => st.put(JSON.stringify(db), KEY)), 800);
+  saveTimer = setTimeout(() => idb("readwrite", (st) => st.put(JSON.stringify(db), k)), 800);
+  const rec = meta.profiles.find((p) => p.id === meta.currentId);
+  if (rec && db.profile) {
+    let dirty = false;
+    if (rec.name !== db.profile.name) { rec.name = db.profile.name; dirty = true; }
+    if (rec.dob !== db.profile.dob) { rec.dob = db.profile.dob; dirty = true; }
+    const hasPin = !!(db.profile.pin && db.profile.pin.hash);
+    if (rec.hasPin !== hasPin) { rec.hasPin = hasPin; dirty = true; }
+    if (dirty) saveMeta();
+  }
 }
 /* Change db through this so it always saves. */
 function update(fn) { fn(db); save(); }
+
+/* ---------- profiles, codes, features (device-local) ---------- */
+const META_KEY = "motarete.meta.v1";
+const PROFILE_PREFIX = "motarete.prof.";
+const HOME_LINE = "Arete: excellence of body and mind";
+const profileKey = (id) => PROFILE_PREFIX + id;
+const restKey = () => (meta.currentId ? profileKey(meta.currentId) + ".rest" : "motarete.rest.tmp");
+
+/* Feature flags live on each profile so they are easy to add to later:
+   put a new entry in FEATURES and it appears under Settings › Features. */
+const FEATURES = [
+  { id: "sharedDevice", label: "Shared device mode", blurb: "Show the profile list every time this app is opened, and lock this profile after a stretch of no use. The “Stay on this profile” tick is not used while this is on.", def: false,
+    extra: { id: "lockMinutes", label: "Lock after (minutes of no use)", type: "number", def: 5, min: 1, max: 120 } },
+  { id: "stoic", label: "Daily Stoic line", blurb: "Show a short quote on the home screen.", def: true },
+  { id: "tileBreathe", label: "Breathe tile", blurb: "Show the Breathe tile on the home screen (coming soon).", def: true },
+  { id: "tileMeditate", label: "Meditate tile", blurb: "Show the Meditate tile on the home screen (coming soon).", def: true },
+  { id: "tileSleep", label: "Sleep tile", blurb: "Show the Sleep tile on the home screen (coming soon).", def: true },
+  { id: "zone2Target", label: "Zone 2 target", blurb: "Show a weekly Zone 2 minutes target in Stats.", def: true },
+  { id: "nudgeInstall", label: "Add to Home Screen reminder", blurb: "Occasionally suggest adding MOT Arete to the Home Screen.", def: true },
+  { id: "nudgeBackup", label: "Backup reminder", blurb: "Suggest a backup once you have some data on this profile.", def: true }
+];
+
+function defaultFeatures() {
+  const o = {};
+  FEATURES.forEach((f) => { o[f.id] = f.def; if (f.extra) o[f.extra.id] = f.extra.def; });
+  return o;
+}
+function defaultProfile() {
+  return { name: "", dob: "", height: null, weight: null, waist: null, rhr: null, activity: "", goal: "", firstName: "", lastName: "", phone: "", email: "", pin: null };
+}
+function emptyMeta() { return { profiles: [], currentId: null, stayOnProfile: false, adminPin: null }; }
+function feat(id) {
+  const def = FEATURES.find((f) => f.id === id);
+  const bag = (db && db.settings && db.settings.features) || {};
+  if (id === "stoic" && bag.stoic == null && db && db.settings && db.settings.stoic != null) return db.settings.stoic !== false;
+  if (bag[id] == null) return def ? def.def : false;
+  return bag[id];
+}
+function featNum(id, fallback) {
+  const bag = (db && db.settings && db.settings.features) || {};
+  const n = num(bag[id]);
+  return n == null ? (fallback == null ? 5 : fallback) : n;
+}
+
+function titleCaseLine(s) {
+  const small = /^(of|and|the|a|an|to|in|on|for|or|but)$/i;
+  const words = String(s || "").split(" ");
+  return words.map((w, i) => {
+    const m = w.match(/^([^A-Za-z]*)(.*?)([^A-Za-z]*)$/);
+    if (!m || !m[2]) return w;
+    const core = m[2];
+    if (i > 0 && i < words.length - 1 && small.test(core)) return m[1] + core.toLowerCase() + m[3];
+    return m[1] + core.charAt(0).toUpperCase() + core.slice(1).toLowerCase() + m[3];
+  }).join(" ");
+}
+
+function validYMD(y, m, d) {
+  if (!y || m < 1 || m > 12 || d < 1 || d > 31) return null;
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== m - 1 || dt.getUTCDate() !== d) return null;
+  const now = new Date();
+  if (dt > Date.UTC(now.getFullYear(), now.getMonth(), now.getDate())) return null;
+  if (y < 1900) return null;
+  return y + "-" + pad(m) + "-" + pad(d);
+}
+function parseDob(s) {
+  if (s == null) return null;
+  s = String(s).trim();
+  if (!s) return null;
+  let m = s.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (m) return validYMD(+m[1], +m[2], +m[3]);
+  const digits = s.replace(/\D/g, "");
+  if (digits.length === 6) {
+    const dd = +digits.slice(0, 2), mm = +digits.slice(2, 4), yy = +digits.slice(4, 6);
+    const year = yy >= 30 ? 1900 + yy : 2000 + yy;
+    return validYMD(year, mm, dd);
+  }
+  if (digits.length === 8) return validYMD(+digits.slice(4, 8), +digits.slice(2, 4), +digits.slice(0, 2));
+  return null;
+}
+function dobToCode(iso) {
+  if (!iso || !/^\d{4}-\d{2}-\d{2}$/.test(iso)) return "";
+  const [y, m, d] = iso.split("-");
+  return d + m + String(y).slice(2);
+}
+function fmtDob(iso) {
+  if (!iso) return "";
+  const [y, m, d] = iso.split("-");
+  return d + "/" + m + "/" + String(y).slice(2);
+}
+/* One Date of birth box, always shown as dd/mm/yy. Slashes are inserted as the six digits are typed.
+   When the same date is used as the default profile code, it is the six digits only (ddmmyy). */
+function formatDobTyping(raw) {
+  const d = String(raw == null ? "" : raw).replace(/\D/g, "").slice(0, 6);
+  if (d.length <= 2) return d;
+  if (d.length <= 4) return d.slice(0, 2) + "/" + d.slice(2);
+  return d.slice(0, 2) + "/" + d.slice(2, 4) + "/" + d.slice(4);
+}
+function maskDobField(el) {
+  const next = formatDobTyping(el.value);
+  if (el.value !== next) {
+    el.value = next;
+    try { el.setSelectionRange(next.length, next.length); } catch (e) { /* ignore */ }
+  }
+  return next;
+}
+function shownDob(val) {
+  if (!val) return "";
+  const iso = parseDob(val);
+  return iso ? fmtDob(iso) : formatDobTyping(val);
+}
+function dobField(dataIn, dataK, value) {
+  return '<label class="muted">Date of birth<input class="f dob-in" type="text" inputmode="numeric" maxlength="8" autocomplete="off" data-in="' + dataIn + '" data-k="' + dataK + '" placeholder="dd/mm/yy" value="' + esc(shownDob(value)) + '"></label>';
+}
+const DOB_HINT = "Shown as dd/mm/yy. Type the six digits and the slashes are added for you.";
+function ageYears(iso, at) {
+  if (!iso) return null;
+  const [y, m, d] = iso.split("-").map(Number);
+  const now = at ? new Date(at) : new Date();
+  let a = now.getFullYear() - y;
+  if (now.getMonth() + 1 < m || (now.getMonth() + 1 === m && now.getDate() < d)) a--;
+  return a;
+}
+function z2Hint() {
+  const p = db && db.profile;
+  if (!p || !p.dob) return null;
+  const age = ageYears(p.dob);
+  if (age == null || age < 8 || age > 100) return null;
+  const hrMax = Math.round(208 - 0.7 * age); /* Tanaka; no sex used */
+  const rhr = p.rhr;
+  let lo, hi, method;
+  if (rhr && rhr >= 30 && rhr < hrMax - 10) {
+    lo = Math.round(rhr + 0.6 * (hrMax - rhr));
+    hi = Math.round(rhr + 0.7 * (hrMax - rhr));
+    method = "your age and resting heart rate";
+  } else {
+    lo = Math.round(hrMax * 0.6);
+    hi = Math.round(hrMax * 0.7);
+    method = "your age";
+  }
+  return { age, hrMax, lo, hi, method };
+}
+function bmiOf(p) {
+  if (!p || !p.height || !p.weight || p.height < 80 || p.weight < 20) return null;
+  return r2(p.weight / Math.pow(p.height / 100, 2));
+}
+
+/* Salted SHA-256 via Web Crypto. The plain 6-digit PIN is never stored. */
+function toHex(buf) { return Array.from(new Uint8Array(buf)).map((b) => b.toString(16).padStart(2, "0")).join(""); }
+function fromHex(hex) {
+  const a = new Uint8Array((hex || "").length / 2);
+  for (let i = 0; i < a.length; i++) a[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  return a;
+}
+function timingSafeEq(a, b) {
+  if (typeof a !== "string" || typeof b !== "string" || a.length !== b.length) return false;
+  let x = 0;
+  for (let i = 0; i < a.length; i++) x |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return x === 0;
+}
+async function hashPin(pin, saltBytes) {
+  const pinB = new TextEncoder().encode(String(pin));
+  const data = new Uint8Array(saltBytes.length + pinB.length);
+  data.set(saltBytes, 0); data.set(pinB, saltBytes.length);
+  const dig = await crypto.subtle.digest("SHA-256", data);
+  return toHex(dig);
+}
+async function makePinRecord(pin) {
+  const salt = new Uint8Array(16);
+  crypto.getRandomValues(salt);
+  return { salt: toHex(salt), hash: await hashPin(pin, salt), algo: "SHA-256" };
+}
+async function verifyHash(rec, pin) {
+  if (!rec || !rec.salt || !rec.hash) return false;
+  try { return timingSafeEq(await hashPin(pin, fromHex(rec.salt)), rec.hash); } catch (e) { return false; }
+}
+function only6(s) { const d = String(s || "").replace(/\D/g, ""); return /^\d{6}$/.test(d) ? d : ""; }
+
+async function verifyProfileCode(data, entered) {
+  const pinRec = data && data.profile && data.profile.pin;
+  if (pinRec && pinRec.hash) {
+    const pin = only6(entered);
+    return pin ? verifyHash(pinRec, pin) : false;
+  }
+  const want = data && data.profile && data.profile.dob;
+  if (!want) return false;
+  const iso = parseDob(entered);
+  if (iso && iso === want) return true;
+  return String(entered || "").replace(/\D/g, "") === dobToCode(want);
+}
+
+/*
+ * TODO(Phase 2): email-based self-reset needs a server and is not available
+ * in this offline, on-device build. Do not send any profile data, dates of
+ * birth, codes or PINs off the device. See README “Phase 2: cloud accounts”.
+ */
+function requestEmailReset() {
+  toast("Reset by email is not available yet. This app stays on this device. Use Reset code with the device admin PIN.");
+}
+
+function isGymDb(j) { return !!(j && typeof j === "object" && (j.format === "jkm-gymlog" || Array.isArray(j.workouts))); }
+async function readGymFrom(key, idbName) {
+  try { const r = localStorage.getItem(key); if (r) { const j = JSON.parse(r); if (isGymDb(j)) return migrate(j); } } catch (e) { /* ignore */ }
+  try {
+    const raw = await idb("readonly", (st) => st.get(key), idbName);
+    if (raw) { const j = typeof raw === "string" ? JSON.parse(raw) : raw; if (isGymDb(j)) return migrate(j); }
+  } catch (e) { /* ignore */ }
+  return null;
+}
+function clearOldUserKey() {
+  try { localStorage.removeItem(KEY); } catch (e) { /* ignore */ }
+  try { localStorage.removeItem(KEY + ".rest"); } catch (e) { /* ignore */ }
+  idb("readwrite", (st) => st.delete(KEY));
+}
+function saveMeta() {
+  try { localStorage.setItem(META_KEY, JSON.stringify(meta)); } catch (e) { /* ignore */ }
+  idb("readwrite", (st) => st.put(JSON.stringify(meta), META_KEY));
+}
+function loadMetaSync() {
+  try { const r = localStorage.getItem(META_KEY); if (r) { const j = JSON.parse(r); if (j && Array.isArray(j.profiles)) return Object.assign(emptyMeta(), j); } } catch (e) { /* ignore */ }
+  return null;
+}
+async function loadMeta() {
+  let m = loadMetaSync();
+  if (!m) {
+    try {
+      const raw = await idb("readonly", (st) => st.get(META_KEY));
+      if (raw) { const j = JSON.parse(raw); if (j && Array.isArray(j.profiles)) m = Object.assign(emptyMeta(), j); }
+    } catch (e) { m = null; }
+  }
+  return m || emptyMeta();
+}
+async function loadProfileData(id) {
+  const k = profileKey(id);
+  let d = lsLoad(k);
+  if (!d) {
+    try { const raw = await idb("readonly", (st) => st.get(k)); d = raw ? migrate(JSON.parse(raw)) : null; if (d) try { localStorage.setItem(k, JSON.stringify(d)); } catch (e) { /* ignore */ } }
+    catch (e) { d = null; }
+  }
+  return d;
+}
+function loadRest() {
+  try { ui.rest = JSON.parse(localStorage.getItem(restKey()) || "null"); } catch (e) { ui.rest = null; }
+}
+function hasRealData() {
+  if (!db) return false;
+  if ((db.workouts && db.workouts.length) || (db.bp && db.bp.length) || (db.body && db.body.length)) return true;
+  const p = db.profile || {};
+  return !!(p.height || p.weight || p.waist || p.rhr);
+}
+function homeSections() {
+  return SECTIONS.filter((x) => {
+    if (x.id === "breathe") return feat("tileBreathe") !== false;
+    if (x.id === "meditate") return feat("tileMeditate") !== false;
+    if (x.id === "sleep") return feat("tileSleep") !== false;
+    return true;
+  });
+}
+function isStandalone() { return window.matchMedia("(display-mode: standalone)").matches || !!navigator.standalone; }
+
+async function wipeAllLocal() {
+  stopRest();
+  const ids = (meta.profiles || []).map((p) => p.id);
+  ids.forEach((id) => {
+    try { localStorage.removeItem(profileKey(id)); } catch (e) { /* ignore */ }
+    try { localStorage.removeItem(profileKey(id) + ".rest"); } catch (e) { /* ignore */ }
+  });
+  try { localStorage.removeItem(META_KEY); } catch (e) { /* ignore */ }
+  clearOldUserKey();
+  await idb("readwrite", (st) => {
+    ids.forEach((id) => { st.delete(profileKey(id)); st.delete(profileKey(id) + ".rest"); });
+    st.delete(META_KEY);
+    st.delete(KEY);
+  });
+  meta = emptyMeta();
+  pendingLegacy = null;
+  db = defaults();
+  ui.picking = true;
+  ui.unlockId = null;
+  ui.currentUnlocked = false;
+  ui.setPage = null;
+  ui.sec = "home";
+  ui.summary = null;
+  ui.setup = null;
+  ui.kitEdit = null;
+  ui.picker = {};
+}
+
+let lastActive = Date.now();
+function bumpActive() { lastActive = Date.now(); }
+function tickAutoLock() {
+  if (!meta.currentId || ui.picking || !db) return;
+  if (!feat("sharedDevice")) return;
+  const mins = Math.max(1, featNum("lockMinutes", 5));
+  if (Date.now() - lastActive >= mins * 60 * 1000) lockToPicker("Locked after a period of no use");
+}
+function lockToPicker(msg) {
+  if (db && meta.currentId) save();
+  meta.currentId = null;
+  meta.stayOnProfile = false;
+  saveMeta();
+  ui.picking = true;
+  ui.currentUnlocked = false;
+  ui.unlockId = null;
+  ui.setPage = null;
+  if (msg) toast(msg);
+  render();
+}
+
+async function createProfileFromForm(andImport) {
+  const f = ui.picker || {};
+  const name = String(f.name || "").trim();
+  const dob = parseDob(f.dob || f.code || "");
+  if (!name) { toast("Enter a name"); return false; }
+  if (!dob) { toast("Enter a date of birth as dd/mm/yy"); return false; }
+  const isFirst = !meta.profiles.length;
+  if (isFirst && !meta.adminPin) {
+    const a = only6(f.admin), b = only6(f.admin2);
+    if (!a) { toast("Choose a 6-digit device admin PIN"); return false; }
+    if (a !== b) { toast("The device admin PIN and its confirmation do not match"); return false; }
+    meta.adminPin = await makePinRecord(a);
+  }
+  const id = uid();
+  let data, notice = "";
+  if (pendingLegacy) {
+    data = migrate(pendingLegacy);
+    const from = data.settings.migratedFrom || KEY;
+    pendingLegacy = null;
+    if (from === KEY) clearOldUserKey();
+    notice = from === LEGACY_KEY ? "Your MOT Gym data was copied in for this profile" : "Existing data on this device was kept for this profile";
+  } else {
+    data = defaults();
+  }
+  data.profile = Object.assign(defaultProfile(), data.profile || {}, { name, dob, pin: null });
+  data.settings.displayName = name;
+  data.settings.setupDone = true;
+  meta.profiles.push({ id, name, dob, hasPin: false });
+  meta.currentId = id;
+  const shared = !!(data.settings.features && data.settings.features.sharedDevice);
+  meta.stayOnProfile = shared ? false : f.stay !== false;
+  db = data;
+  saveMeta();
+  save();
+  ui.picking = false;
+  ui.currentUnlocked = true;
+  ui.unlockId = null;
+  ui.sec = "home";
+  ui.setPage = null;
+  ui.picker = {};
+  loadRest();
+  bumpActive();
+  render();
+  if (notice) toast(notice);
+  if (andImport) setTimeout(() => { ui.fileMode = "json"; $("#fileIn").click(); }, 50);
+  return true;
+}
+
+async function openProfile(id, entered, stay) {
+  const rec = meta.profiles.find((p) => p.id === id);
+  if (!rec) { toast("That profile was not found"); return false; }
+  const data = await loadProfileData(id);
+  if (!data) { toast("Could not load that profile"); return false; }
+  const ok = await verifyProfileCode(data, entered);
+  if (!ok) { toast((data.profile && data.profile.pin && data.profile.pin.hash) ? "That code does not match" : "That date of birth does not match"); return false; }
+  if (meta.currentId && meta.currentId !== id && db && ui.currentUnlocked) save();
+  db = data;
+  meta.currentId = id;
+  const shared = feat("sharedDevice");
+  meta.stayOnProfile = shared ? false : !!stay;
+  saveMeta();
+  ui.picking = false;
+  ui.currentUnlocked = true;
+  ui.unlockId = null;
+  ui.sec = "home";
+  ui.setPage = null;
+  ui.picker = {};
+  loadRest();
+  bumpActive();
+  render();
+  return true;
+}
+
+/* ---------- profile picker, Me, settings pages ---------- */
+function vPicker() {
+  const f = ui.picker || (ui.picker = { name: "", dob: "", stay: true, admin: "", admin2: "" });
+  const list = meta.profiles || [];
+  const canCancel = !!(ui.currentUnlocked && meta.currentId);
+  let h = "";
+  if (pendingLegacy && !list.length) {
+    h += '<div class="card" style="border-color:var(--bronze)"><div class="h3">Data already on this device</div><div>We found existing MOT Arete or MOT Gym data in this browser. Enter a name and date of birth and it will be kept for this first profile. The old MOT Gym copy, if any, is left untouched.</div></div>';
+  }
+  if (list.length && !ui.adding) {
+    h += '<div class="card"><div class="h3">Who is this for?</div><div class="muted">Choose a profile on this device. Each person has their own data.</div>';
+    list.forEach((p) => {
+      const age = ageYears(p.dob);
+      h += '<button class="btn block left" data-act="pickUnlock" data-id="' + p.id + '"><span class="grow"><b>' + esc(p.name) + '</b><span class="muted"> · ' + (age != null ? age + " years" : "date of birth set") + (p.hasPin ? " · code set" : "") + "</span></span><span>›</span></button>";
+    });
+    h += "</div>";
+    if (ui.unlockId) {
+      const p = list.find((x) => x.id === ui.unlockId) || {};
+      const hasPin = !!p.hasPin;
+      h += '<div class="card" style="border-color:var(--acc)"><div class="h3">' + esc(p.name || "Profile") + "</div>";
+      if (hasPin) {
+        h += '<label class="muted">6-digit code<input class="f" type="password" inputmode="numeric" maxlength="6" autocomplete="off" data-in="picker" data-k="code" value="' + esc(f.code || "") + '" placeholder="••••••"></label>';
+      } else {
+        h += dobField("picker", "code", f.code || f.dob || "") +
+          '<div class="muted" style="margin-top:6px">' + DOB_HINT + " If you have not set a code, this is the date of birth.</div>";
+      }
+      const sharedKnown = false;
+      h += '<label class="toggle stay-tick" style="width:100%;margin-top:10px"><span class="grow">Stay on this profile</span><input type="checkbox" data-in="picker" data-k="stay"' + (f.stay !== false ? " checked" : "") + ' style="width:22px;height:22px"></label>' +
+        '<div class="muted">If this profile uses Shared device mode, the list is shown every time and this tick is ignored.</div>' +
+        '<button class="btn pri big block" data-act="unlockGo">Open profile</button>' +
+        '<button class="btn block" data-act="pickCancel">Cancel</button></div>';
+    }
+    h += '<button class="btn block" data-act="addProfile">Add another person</button>';
+    if (canCancel) h += '<button class="btn block" data-act="pickerBack">Back</button>';
+    h += '<div class="muted" style="margin-top:10px;text-align:center">MOT Arete ' + APP_VERSION + "</div>";
+    return h;
+  }
+  /* create / add form */
+  h += '<div class="card setup-card"><div class="h3">' + (list.length ? "Add a person" : "Welcome to MOT Arete") + "</div>" +
+    "<div>Your all-in-one health app. Each person on this device has their own profile and data. Nothing is sent anywhere: no sign-in, no tracking.</div></div>";
+  h += '<div class="card"><div class="h3">This profile</div>' +
+    '<label class="muted">Name<input class="f" data-in="picker" data-k="name" value="' + esc(f.name || "") + '" placeholder="Shown on this device" autocomplete="off"></label>' +
+    '<div style="margin-top:8px">' + dobField("picker", "dob", f.dob || "") + "</div>" +
+    '<div class="muted" style="margin-top:6px">Required. ' + DOB_HINT + ' Age and a Zone 2 hint are worked out from this.</div></div>';
+  if (!list.length && !meta.adminPin) {
+    h += '<div class="card"><div class="h3">Device admin PIN</div>' +
+      '<div class="muted">Set once on this device, when the first profile is created. You will need it if someone forgets a profile code and you want to reset that code back to their date of birth. It is not hard-coded and it is stored only as a salted hash on this device.</div>' +
+      '<label class="muted" style="display:block;margin-top:8px">Choose a 6-digit PIN<input class="f" type="password" inputmode="numeric" maxlength="6" autocomplete="new-password" data-in="picker" data-k="admin" value="' + esc(f.admin || "") + '" placeholder="••••••"></label>' +
+      '<label class="muted" style="display:block;margin-top:8px">Confirm PIN<input class="f" type="password" inputmode="numeric" maxlength="6" autocomplete="new-password" data-in="picker" data-k="admin2" value="' + esc(f.admin2 || "") + '" placeholder="••••••"></label></div>';
+  }
+  h += '<label class="toggle stay-tick" style="width:100%"><span class="grow">Stay on this profile</span><input type="checkbox" data-in="picker" data-k="stay"' + (f.stay !== false ? " checked" : "") + ' style="width:22px;height:22px"></label>';
+  h += '<button class="btn pri big block" data-act="createProfile">Create profile</button>';
+  h += '<button class="btn block" data-act="importForNew">I have a backup to import</button>';
+  if (list.length) h += '<button class="btn block" data-act="pickCancel">Cancel</button>';
+  h += '<div class="muted" style="margin-top:10px;text-align:center">MOT Arete ' + APP_VERSION + "</div>";
+  return h;
+}
+
+function slimNudge(kind, label) {
+  return '<div class="nudge-slim" data-nudge="' + kind + '">' +
+    '<button type="button" class="nudge-go" data-act="' + (kind === "install" ? "openInstall" : "openBackup") + '"><span class="grow">' + esc(label) + '</span><span class="nudge-chev" aria-hidden="true">›</span></button>' +
+    '<button type="button" class="nudge-x" data-act="dismissNudge" data-k="' + kind + '" aria-label="Dismiss">×</button>' +
+    "</div>";
+}
+function nudgeCards() {
+  let h = "";
+  const s = db.settings || {};
+  if (feat("nudgeInstall") && !isStandalone() && !s.installNudgeDismissed) {
+    h += slimNudge("install", "Add Arete to your Home Screen");
+  }
+  if (feat("nudgeBackup") && hasRealData() && !s.lastBackup && !s.backupNudgeDismissed) {
+    h += slimNudge("backup", "Back up this profile");
+  }
+  return h;
+}
+function vInstall() {
+  return '<div class="card"><div class="h3">Add Arete to your Home Screen</div>' +
+    "<div>Installing MOT Arete from the browser means it opens like an app, works offline, and is harder for the browser to clear than a Safari tab.</div></div>" +
+    '<div class="card"><div class="h3">iPhone or iPad</div><div>In <b>Safari</b> tap Share (□↑), then <b>Add to Home Screen</b>, then Add.</div></div>' +
+    '<div class="card"><div class="h3">Mac</div><div>In <b>Safari</b> choose File, then <b>Add to Dock</b>.</div></div>' +
+    '<button class="btn block" data-act="home">Back to home</button>';
+}
+function vBackupHelp() {
+  return '<div class="card"><div class="h3">Back up this profile</div>' +
+    "<div>Your data lives only on this device. Make a backup file and keep it somewhere safe (AirDrop or Save to Files). You can import it later on this device or another one.</div>" +
+    '<button class="btn pri big block" data-act="exportJSON">Back up now</button></div>' +
+    '<button class="btn block" data-act="home">Back to home</button>';
+}
+
+function vHome() {
+  const s = db.settings, q = feat("stoic") !== false && s.stoic !== false ? quoteFor(dayIndex()) : null;
+  const name = (db.profile && db.profile.name) || s.displayName || "";
+  let h = '<div class="home-head">' + markSVG(84) +
+    '<div class="home-brand">' + esc(titleCaseLine(HOME_LINE)) + "</div>" +
+    (name ? '<button type="button" class="home-who" data-act="switchProfile">' + esc(name) + '<span class="muted"> · tap to switch</span></button>' : "") +
+    "</div>";
+  if (q) h += '<div class="card quote"><blockquote>“' + niceQ(q.t) + '”</blockquote><div class="q-by">' + esc(q.a) + '</div><div class="q-src">' + esc(q.s) + '</div><div class="muted q-tr">Translation: ' + esc(q.tr) + "</div></div>";
+  h += nudgeCards();
+  if (db.active) h += '<button class="btn block left resume" data-act="go" data-v="workout">' + icon("workout") + '<span class="grow">Workout in progress: ' + esc(db.active.name) + '</span><span>Resume ›</span></button>';
+  h += '<div class="tiles">' + homeSections().map((x) => '<button class="tile' + (x.live ? "" : " soon") + '" data-act="go" data-v="' + x.id + '">' + icon(x.id, "tile-i") +
+    '<span class="tile-n">' + x.name + '</span><span class="tile-b">' + (x.live ? esc(x.blurb) : "Coming soon") + "</span></button>").join("") + "</div>";
+  h += '<div class="muted" style="text-align:center;margin-top:14px">Your data stays on this device. No sign-in, no tracking.</div>';
+  return h;
+}
+
+const ACTIVITY = [["", "Skip"], ["sedentary", "Sedentary"], ["light", "Light"], ["moderate", "Moderate"], ["active", "Active"], ["very", "Very active"]];
+const GOALS = [["", "Skip"], ["strength", "Strength"], ["fat-loss", "Fat loss"], ["longevity", "Longevity"]];
+
+function fieldReason(label, key, input, reason) {
+  return '<label class="muted" style="display:block;margin-top:10px">' + label + input + "</label><div class=\"reason\">" + reason + "</div>";
+}
+
+function vProfile() {
+  const p = db.profile || defaultProfile();
+  const age = ageYears(p.dob);
+  const hint = z2Hint();
+  const bmi = bmiOf(p);
+  let h = '<div class="card"><div class="h3">Profile</div>';
+  h += '<label class="muted">Name<input class="f" data-in="prof" data-k="name" value="' + esc(p.name || "") + '"></label>';
+  h += '<div style="margin-top:8px">' + dobField("prof", "dob", p.dob || "") + "</div>";
+  h += '<div class="muted" style="margin-top:6px">' + DOB_HINT + " " + (age != null ? "Age: <b>" + age + "</b>." : "Age is worked out from this.") + "</div>";
+  h += fieldReason("Height (cm)", "height",
+    '<input class="f" inputmode="decimal" data-in="prof" data-k="height" value="' + fN(p.height) + '">',
+    "Used with your weight if you want a BMI figure, and for future body stats. You can skip this.");
+  h += fieldReason("Weight (kg)", "weight",
+    '<input class="f" inputmode="decimal" data-in="prof" data-k="weight" value="' + fN(p.weight) + '">',
+    "A starting weight for your records. You can skip this and log weight later under Stats.");
+  h += fieldReason("Waist (cm)", "waist",
+    '<input class="f" inputmode="decimal" data-in="prof" data-k="waist" value="' + fN(p.waist) + '">',
+    "A simple waist measurement you can track over time. You can skip this.");
+  h += fieldReason("Resting heart rate (bpm)", "rhr",
+    '<input class="f" inputmode="numeric" data-in="prof" data-k="rhr" value="' + fN(p.rhr) + '">',
+    "Used with your age to suggest a Zone 2 heart-rate range. You can skip this.");
+  h += '<label class="muted" style="display:block;margin-top:10px">Activity level<select class="f" data-in="prof" data-k="activity">' +
+    ACTIVITY.map(([v, l]) => '<option value="' + v + '"' + (p.activity === v ? " selected" : "") + ">" + l + "</option>").join("") + "</select></label>" +
+    '<div class="reason">Helps describe how much you move day to day. You can skip this.</div>';
+  h += '<label class="muted" style="display:block;margin-top:10px">Goal<select class="f" data-in="prof" data-k="goal">' +
+    GOALS.map(([v, l]) => '<option value="' + v + '"' + (p.goal === v ? " selected" : "") + ">" + l + "</option>").join("") + "</select></label>" +
+    '<div class="reason">So Stats and, later, other sections can follow what you are aiming for. You can skip this.</div>';
+  if (bmi) h += '<div class="muted" style="margin-top:10px">BMI from the height and weight you entered: <b>' + bmi + "</b>. This is only a rough figure from those two numbers.</div>";
+  h += "</div>";
+  if (hint) {
+    h += '<div class="card"><div class="h3">Zone 2 hint</div><div>Based on ' + esc(hint.method) + ", a typical Zone 2 range is <b>" + hint.lo + "–" + hint.hi + " bpm</b> (estimated maximum " + hint.hrMax + " bpm). The talk test still decides Zone 2: you should be able to speak in full sentences.</div>" +
+      '<button class="btn sm block" data-act="useZ2Hint" style="margin-top:8px">Use this range</button>' +
+      '<div class="muted" style="margin-top:6px">This does not change your range until you tap the button. The estimate uses age and, if you entered one, resting heart rate only.</div></div>';
+  }
+  return h;
+}
+
+function vMe() {
+  return vProfile() + '<div class="h3 me-stats-h">Stats</div>' + vStats();
+}
+
+function vSettingsHome() {
+  const s = db.settings, standalone = isStandalone();
+  const daysSince = s.lastBackup ? Math.floor((Date.now() - s.lastBackup) / 864e5) : null;
+  let h = "";
+  if (!standalone && feat("nudgeInstall") !== false) h += '<div class="card" style="border-color:var(--acc)"><div class="h3">📲 Install as an app</div><div style="font-size:15px"><b>iPhone:</b> in Safari tap Share (□↑) › <b>Add to Home Screen</b> › Add.<br><b>iMac:</b> in Safari choose File › <b>Add to Dock</b>.<br><span class="muted">Then it opens full-screen, works offline and needs no sign-in.</span></div></div>';
+  h += '<div class="card"><div class="h3">This profile</div>' +
+    '<button class="btn block left" data-act="switchProfile"><span class="grow">Switch profile</span><span>›</span></button>' +
+    '<button class="btn block left" data-act="logOut"><span class="grow">Log out of this profile</span><span>›</span></button>' +
+    '<div class="muted">Switch keeps this profile ready if “Stay on this profile” is on. Log out always shows the profile list next time.</div></div>';
+  h += '<div class="card"><button class="btn block left" data-act="setPage" data-v="details"><span class="grow">My Details</span><span>›</span></button>' +
+    '<button class="btn block left" data-act="setPage" data-v="security"><span class="grow">Security</span><span>›</span></button>' +
+    '<button class="btn block left" data-act="setPage" data-v="features"><span class="grow">Features</span><span>›</span></button></div>';
+  h += '<div class="card"><div class="h3">Backup &amp; iPhone ↔ iMac</div>' +
+    '<div class="muted">No cloud account: data lives only on each device, for this profile. ' + (daysSince == null ? "<b>No backup yet.</b>" : "Last backup " + fmtD(s.lastBackup) + (daysSince ? " (" + daysSince + " days ago)" : " (today)") + ".") + "</div>" +
+    '<button class="btn pri big block" data-act="exportJSON">⬆ Back up / send to iMac</button>' +
+    '<div class="muted" style="margin-top:6px">Opens the share sheet: choose <b>AirDrop</b> to another device, or <b>Save to Files</b>. On the other device open MOT Arete › Settings › Import.</div>' +
+    '<button class="btn big block" data-act="importFile">⬇ Import a backup file</button>' +
+    '<div class="muted" style="margin-top:6px">Import merges into this profile: nothing is deleted, matching items are updated. Works with MOT Gym and Gym Log Page backups too (jkm-gymlog format).</div>' +
+    '<details style="margin-top:10px"><summary>Paste, copy and CSV options</summary>' +
+    '<button class="btn block" data-act="copyJSON">Copy backup to clipboard</button>' +
+    '<textarea class="f" style="margin-top:8px" data-in="paste" placeholder="Paste a backup JSON">' + esc(ui.paste) + "</textarea>" +
+    '<div class="row" style="margin-top:8px"><button class="btn grow" data-act="pasteMerge">Merge in</button><button class="btn grow bad' + (armed("pasterep") ? " armed" : "") + '" data-act="pasteReplace">' + (armed("pasterep") ? "Tap again: replace all" : "Replace all") + "</button></div>" +
+    '<div class="row" style="margin-top:8px"><button class="btn sm grow" data-act="exportCSV">Workouts CSV</button><button class="btn sm grow" data-act="exportBodyCSV">Body CSV</button><button class="btn sm grow" data-act="exportBPCSV">BP CSV</button></div></details></div>';
+  h += '<div class="card"><div class="h3">On this device</div><div class="muted">' + db.workouts.length + " workouts · " + db.templates.length + " routines · " + db.exercises.filter((e) => e.custom).length + " custom exercises · " + db.body.length + " body entries · " + (db.bp || []).length + " BP readings · " + (db.kit || []).length + " kit items · " + meta.profiles.length + " profile" + (meta.profiles.length === 1 ? "" : "s") + "</div>" +
+    (s.migratedFrom ? '<div class="muted" style="margin-top:4px">Earlier data was copied in for this profile. The old MOT Gym copy, if any, was left untouched.</div>' : "") +
+    '<div class="muted" id="persistInfo" style="margin-top:4px"></div>' +
+    '<button class="btn block" data-act="checkUpdate">Check for app update</button>' +
+    '<button class="btn block bad' + (armed("wipe") ? " armed" : "") + '" data-act="wipe">' + (armed("wipe") ? "Tap again to delete EVERYTHING" : "Delete all data on this device") + "</button>" +
+    '<div class="muted" style="margin-top:10px">MOT Arete ' + APP_VERSION + " · offline · no sign-in · no tracking</div></div>";
+  return h;
+}
+
+function vMyDetails() {
+  const p = db.profile || defaultProfile();
+  return '<div class="card"><div class="h3">My Details</div><div class="muted">Optional, and stored only on this device for this profile. Nothing is sent anywhere.</div>' +
+    '<label class="muted" style="display:block;margin-top:8px">First name<input class="f" data-in="prof" data-k="firstName" value="' + esc(p.firstName || "") + '" autocomplete="off"></label>' +
+    '<label class="muted" style="display:block;margin-top:8px">Last name<input class="f" data-in="prof" data-k="lastName" value="' + esc(p.lastName || "") + '" autocomplete="off"></label>' +
+    '<label class="muted" style="display:block;margin-top:8px">Phone<input class="f" type="tel" data-in="prof" data-k="phone" value="' + esc(p.phone || "") + '" autocomplete="off"></label>' +
+    '<label class="muted" style="display:block;margin-top:8px">Email<input class="f" type="email" data-in="prof" data-k="email" value="' + esc(p.email || "") + '" autocomplete="off"></label></div>';
+}
+
+function vSecurity() {
+  const p = db.profile || defaultProfile();
+  const hasPin = !!(p.pin && p.pin.hash);
+  const f = ui.secForm || (ui.secForm = {});
+  let h = '<div class="card"><div class="h3">Profile code</div>' +
+    "<div>To open this profile you enter " + (hasPin ? "the 6-digit code you chose." : "this profile’s date of birth.") + " A code you choose is stored only as a salted SHA-256 hash on this device. The digits themselves are never saved.</div>";
+  h += '<div class="muted" style="margin-top:8px">Current code: <b>' + (hasPin ? "A 6-digit PIN you chose" : "Date of birth (" + esc(fmtDob(p.dob) || "set on the profile") + ")") + "</b></div></div>";
+  h += '<div class="card"><div class="h3">Change code</div>' +
+    (hasPin
+      ? '<label class="muted">Current 6-digit code<input class="f" type="password" inputmode="numeric" maxlength="6" autocomplete="off" data-in="secForm" data-k="current" value="" placeholder="••••••"></label>'
+      : dobField("secForm", "current", "") + '<div class="muted" style="margin-top:6px">' + DOB_HINT + "</div>") +
+    '<label class="muted" style="display:block;margin-top:8px">New 6-digit PIN<input class="f" type="password" inputmode="numeric" maxlength="6" autocomplete="new-password" data-in="secForm" data-k="next" value="" placeholder="••••••"></label>' +
+    '<label class="muted" style="display:block;margin-top:8px">Confirm new PIN<input class="f" type="password" inputmode="numeric" maxlength="6" autocomplete="new-password" data-in="secForm" data-k="next2" value="" placeholder="••••••"></label>' +
+    '<button class="btn pri block" data-act="changeCode" style="margin-top:10px">Save new code</button></div>';
+  h += '<div class="card"><div class="h3">Reset code</div>' +
+    "<div>Sets this profile’s code back to its date of birth. This needs the device admin PIN (set when the first profile was created on this device), not the profile code.</div>" +
+    '<label class="muted" style="display:block;margin-top:8px">Device admin PIN<input class="f" type="password" inputmode="numeric" maxlength="6" autocomplete="off" data-in="secForm" data-k="admin" value="" placeholder="••••••"></label>' +
+    '<button class="btn block" data-act="resetCode" style="margin-top:10px">Reset code to date of birth</button></div>';
+  h += '<div class="card"><div class="h3">Device admin PIN</div>' +
+    "<div>Used only to reset a profile code on this device. Stored as a salted hash, never as the digits themselves.</div>" +
+    '<label class="muted" style="display:block;margin-top:8px">Current admin PIN<input class="f" type="password" inputmode="numeric" maxlength="6" autocomplete="off" data-in="secForm" data-k="adminCur" value="" placeholder="••••••"></label>' +
+    '<label class="muted" style="display:block;margin-top:8px">New 6-digit admin PIN<input class="f" type="password" inputmode="numeric" maxlength="6" autocomplete="new-password" data-in="secForm" data-k="adminNew" value="" placeholder="••••••"></label>' +
+    '<label class="muted" style="display:block;margin-top:8px">Confirm new admin PIN<input class="f" type="password" inputmode="numeric" maxlength="6" autocomplete="new-password" data-in="secForm" data-k="adminNew2" value="" placeholder="••••••"></label>' +
+    '<button class="btn block" data-act="changeAdmin" style="margin-top:10px">Save admin PIN</button></div>';
+  /* TODO(Phase 2): email-based self-reset needs a server. See README “Phase 2: cloud accounts”. Do not wire this to a mail sender. */
+  h += '<div class="card"><div class="h3">Reset by email</div><div class="muted">Not available yet. A reset email would need a server, and this build stays fully on your device. Use Reset code with the device admin PIN.</div>' +
+    '<button class="btn block" data-act="emailResetStub" disabled>Reset by email (not available)</button>' +
+    '<div class="muted" style="margin-top:6px">TODO (Phase 2): hook this up only after a cloud account layer exists. See the README.</div></div>';
+  return h;
+}
+
+function vFeatures() {
+  let h = '<div class="card"><div class="h3">Features</div><div class="muted">These switches apply only to this profile, on this device. Adding a new row to the feature list in the app code is enough to show another switch here.</div></div>';
+  FEATURES.forEach((f) => {
+    const isOn = !!feat(f.id);
+    h += '<div class="card" style="padding:4px 14px"><button class="toggle" style="width:100%;background:none;border:0;padding:0;text-align:left" data-act="featToggle" data-k="' + f.id + '"><span class="grow">' + esc(f.label) + "</span>" + sw(isOn) + "</button>" +
+      '<div class="muted" style="padding:4px 0 10px">' + esc(f.blurb) + "</div>";
+    if (f.extra && isOn) {
+      const x = f.extra;
+      h += '<label class="muted" style="display:block;padding-bottom:10px">' + esc(x.label) + '<input class="f" inputmode="numeric" data-in="featNum" data-k="' + x.id + '" value="' + esc(featNum(x.id, x.def)) + '"></label>';
+    }
+    h += "</div>";
+  });
+  return h;
+}
+
+function vSettings() {
+  const page = ui.setPage;
+  if (page === "details") return vMyDetails();
+  if (page === "security") return vSecurity();
+  if (page === "features") return vFeatures();
+  return vSettingsHome();
+}
+
 
 /* ---------------- UI state (not saved) ---------------- */
 const ui = {
@@ -138,9 +791,16 @@ const ui = {
   bodyIn: { date: isoDay(Date.now()) }, bodyMetric: "weight",
   arm: null,          // key of a button waiting for its second "are you sure" tap
   paste: "",
-  rest: null          // {end, total} rest timer
+  rest: null,         // {end, total} rest timer
+  picking: true,
+  currentUnlocked: false,
+  unlockId: null,
+  adding: false,
+  setPage: null,
+  picker: {},
+  secForm: {}
 };
-try { ui.rest = JSON.parse(localStorage.getItem(REST_KEY) || "null"); } catch (e) { ui.rest = null; }
+ui.rest = null;
 
 /* ---------------- workout maths (ported from the Page) ---------------- */
 function fieldsFor(type) { return type === "cardio" ? [["km", "km"], ["min", "min"]] : type === "duration" ? [["w", "+kg"], ["sec", "sec"]] : [["w", "kg"], ["r", "reps"]]; }
@@ -223,8 +883,8 @@ async function syncWakeLock() {
 }
 
 /* ---------------- rest timer ---------------- */
-function startRest(sec) { ui.rest = { end: Date.now() + sec * 1000, total: sec }; localStorage.setItem(REST_KEY, JSON.stringify(ui.rest)); paintTimers(); }
-function stopRest() { ui.rest = null; localStorage.removeItem(REST_KEY); paintTimers(); }
+function startRest(sec) { ui.rest = { end: Date.now() + sec * 1000, total: sec }; localStorage.setItem(restKey(), JSON.stringify(ui.rest)); paintTimers(); }
+function stopRest() { ui.rest = null; localStorage.removeItem(restKey()); paintTimers(); }
 /* Called twice a second: updates only the clocks, not the whole page.
    During a workout the rest bar is always on screen: counting down, or
    showing the next rest with a Start button. */
@@ -370,11 +1030,21 @@ async function shareFile(name, text, mime) {
 }
 async function copyText(text) { try { await navigator.clipboard.writeText(text); toast("Copied to clipboard"); } catch (e) { toast("Copy blocked: use Export file instead"); } }
 /* Accepts a MOT Arete / MOT Gym / Gym Log Page export (format "jkm-gymlog"). */
+function keepProfileIdentity() {
+  const p = (db && db.profile) || {};
+  return { name: p.name || "", dob: p.dob || "", pin: p.pin || null, firstName: p.firstName || "", lastName: p.lastName || "", phone: p.phone || "", email: p.email || "" };
+}
+function applyProfileIdentity(keep) {
+  if (!keep || !(keep.name || keep.dob || keep.pin)) return;
+  db.profile = Object.assign(defaultProfile(), db.profile || {}, keep);
+  if (keep.name) db.settings.displayName = keep.name;
+}
 function restore(text, mode) {
   let j;
   try { j = JSON.parse(text); } catch (e) { toast("That isn't valid JSON"); return false; }
   if (!j || !Array.isArray(j.workouts)) { toast("Not a MOT Arete / MOT Gym backup"); return false; }
-  if (mode === "replace") { db = migrate(j); db.settings.setupDone = true; save(); }
+  const keep = keepProfileIdentity();
+  if (mode === "replace") { db = migrate(j); db.settings.setupDone = true; applyProfileIdentity(keep); save(); }
   else update((d) => {
     const mergeIn = (a, b) => { const m = new Map(a.map((x) => [x.id, x])); (b || []).forEach((x) => m.set(x.id, x)); return Array.from(m.values()); };
     d.exercises = mergeIn(d.exercises, j.exercises); d.workouts = mergeIn(d.workouts, j.workouts); d.templates = mergeIn(d.templates, j.templates); d.body = mergeIn(d.body, j.body); d.bp = mergeIn(d.bp || [], j.bp); d.kit = mergeIn(d.kit || [], j.kit);
@@ -382,6 +1052,7 @@ function restore(text, mode) {
     d.settings.setupDone = true;
     if (j.units) d.units = Object.assign(d.units || {}, j.units);
     if (!d.active && j.active) d.active = j.active;
+    applyProfileIdentity(keep);
   });
   ui.paste = "";
   toast((mode === "replace" ? "Restored: " : "Merged: ") + db.workouts.length + " workouts, " + db.templates.length + " routines" + ((db.bp || []).length ? ", " + db.bp.length + " BP readings" : ""));
@@ -1024,27 +1695,6 @@ function suggestedKit() {
 function kitFor(exId) { return (db.kit || []).filter((k) => (k.exIds || []).includes(exId)); }
 function kitTags(exId) { return kitFor(exId).map((k) => '<span class="kit-tag">' + esc(k.name) + "</span>").join(""); }
 
-function vSetup() {
-  const s = ui.setup || (ui.setup = { name: "", z2lo: 115, z2hi: 128, blockStart: "", deloadEvery: 6, loadProg: false });
-  return '<div class="card setup-card"><div class="h3">Welcome to MOT Arete</div>' +
-    '<div>Your all-in-one health app: workouts, stats and more to come. Your data stays on this phone: no sign-in, no tracking.</div></div>' +
-    '<div class="card"><div class="h3">You</div><label class="muted">Name (optional)<input class="f" data-in="setup" data-k="name" value="' + esc(s.name) + '" placeholder="e.g. first name"></label>' +
-    '<div class="muted" style="margin-top:10px;font-weight:800">Zone 2 heart-rate range</div>' +
-    '<div class="grid2" style="margin-top:6px"><label class="muted">From (bpm)<input class="f" inputmode="numeric" data-in="setup" data-k="z2lo" value="' + esc(s.z2lo) + '"></label>' +
-    '<label class="muted">To (bpm)<input class="f" inputmode="numeric" data-in="setup" data-k="z2hi" value="' + esc(s.z2hi) + '"></label></div>' +
-    '<div class="muted" style="margin-top:6px">Default 115–128 bpm, which you can change. Units are kilograms.</div></div>' +
-    '<div class="card"><div class="h3">Deload reminder</div><div class="grid2"><label class="muted">Block start date<input class="f" type="date" data-in="setup" data-k="blockStart" value="' + esc(s.blockStart) + '"></label>' +
-    '<label class="muted">Every (weeks)<input class="f" inputmode="numeric" data-in="setup" data-k="deloadEvery" value="' + esc(s.deloadEvery) + '"></label></div>' +
-    '<div class="muted" style="margin-top:6px">Leave the date blank if you don\'t want reminders yet. Default interval is 6 weeks.</div></div>' +
-    '<div class="card"><div class="h3">Workout starter templates</div>' +
-    '<label class="toggle" style="width:100%"><span class="grow">Load Strength week + MOT Full Body</span>' +
-    '<input type="checkbox" data-in="setup" data-k="loadProg"' + (s.loadProg ? " checked" : "") + ' style="width:22px;height:22px"></label>' +
-    '<div class="muted">Optional generic templates (Push, Legs, Pull, Zone 2, SkiErg, shoulders and arms, posture primer, MOT Full Body 1–3). They start empty of weights. Tick to load them now, or add them later from Routines.</div></div>' +
-    '<button class="btn pri big block" data-act="setupGo">Get started</button>' +
-    '<button class="btn block" data-act="importFile">I have a backup to import</button>' +
-    '<div class="muted" style="margin-top:10px;text-align:center">MOT Arete ' + APP_VERSION + "</div>";
-}
-
 function vKit() {
   const list = db.kit || [];
   let h = '<div class="card"><div class="row"><div class="h3 grow" style="margin:0">Kit list</div><button class="btn sm" data-act="kitNew">+ Add</button></div>' +
@@ -1088,12 +1738,13 @@ const ICONS = {
   breathe: '<path d="M3 9c3 0 3-3 6-3s3 3 6 3 3-3 6-3M3 15c3 0 3-3 6-3s3 3 6 3 3-3 6-3"/>',
   meditate: '<circle cx="12" cy="6" r="2.4"/><path d="M12 9v4M6 20c0-4 2.5-6 6-6s6 2 6 6M4 20h16"/>',
   sleep: '<path d="M20 14.5A8.5 8.5 0 1 1 9.5 4 6.8 6.8 0 0 0 20 14.5z"/>',
+  me: '<path d="M12 12a4 4 0 1 0-4-4 4 4 0 0 0 4 4z"/><path d="M4 20a8 8 0 0 1 16 0"/>',
   settings: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>'
 };
 const icon = (k, cls) => '<svg class="' + (cls || "ti") + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + ICONS[k] + "</svg>";
 const SECTIONS = [
   { id: "workout", name: "Workout", blurb: "Routines, sets, rest timer, history and records", live: true },
-  { id: "stats", name: "Stats", blurb: "Blood pressure, volume, frequency and Zone 2", live: true },
+  { id: "me", name: "Me", blurb: "Profile and stats", live: true },
   { id: "breathe", name: "Breathe", blurb: "Guided breathing", live: false,
     plan: ["Paced breathing with a simple visual guide", "A few classic patterns, such as box breathing and 4-7-8", "A short log that feeds into Stats"] },
   { id: "meditate", name: "Meditate", blurb: "A quiet timer", live: false,
@@ -1124,16 +1775,6 @@ const dayIndex = (t) => { const d = new Date(t == null ? Date.now() : t); return
 function quoteFor(di) { const L = (typeof STOIC_QUOTES !== "undefined" ? STOIC_QUOTES : []); if (!L.length) return null; return L[((di % L.length) + L.length) % L.length]; }
 const niceQ = (t) => esc(t).replace(/&quot;([^&]*?)&quot;/g, "‘$1’");
 
-function vHome() {
-  const s = db.settings, q = s.stoic !== false ? quoteFor(dayIndex()) : null;
-  let h = '<div class="home-head">' + markSVG(84) + '<div class="home-sub">' + (s.displayName ? "Welcome, " + esc(s.displayName) : "Arete: excellence of body and mind") + "</div></div>";
-  if (q) h += '<div class="card quote"><div class="q-lab">Daily Stoic line</div><blockquote>“' + niceQ(q.t) + '”</blockquote><div class="q-by">' + esc(q.a) + ", <i>" + esc(q.s) + '</i></div><div class="muted q-tr">Translation: ' + esc(q.tr) + "</div></div>";
-  if (db.active) h += '<button class="btn block left resume" data-act="go" data-v="workout">' + icon("workout") + '<span class="grow">Workout in progress: ' + esc(db.active.name) + '</span><span>Resume ›</span></button>';
-  h += '<div class="tiles">' + SECTIONS.map((x) => '<button class="tile' + (x.live ? "" : " soon") + '" data-act="go" data-v="' + x.id + '">' + icon(x.id, "tile-i") +
-    '<span class="tile-n">' + x.name + '</span><span class="tile-b">' + (x.live ? esc(x.blurb) : "Coming soon") + "</span></button>").join("") + "</div>";
-  h += '<div class="muted" style="text-align:center;margin-top:14px">Your data stays on this device. No sign-in, no tracking.</div>';
-  return h;
-}
 function vSoon(id) {
   const x = secOf(id);
   return '<div class="card soon-card">' + icon(id, "soon-i") + '<div class="h3" style="margin-top:8px">' + x.name + '</div><div class="soon-tag">Coming soon</div>' +
@@ -1188,18 +1829,21 @@ function vStatsOverview() {
   let h = statCards().join("");
   h += '<div class="card"><div class="h3">Workout volume per week (kg)</div>' + barChart(wk.map((w) => Math.round(w.st.vol)), lab, { fmt: short }) + '<div class="muted">Last 12 weeks, Monday to Sunday. Warm-up sets are not counted.</div></div>';
   h += '<div class="card"><div class="h3">Workout frequency (sessions per week)</div>' + barChart(wk.map((w) => w.st.sessions), lab, { min: 4 }) + '<div class="muted">Last 12 weeks.</div></div>';
-  h += '<div class="card"><div class="h3">Zone 2 minutes per week</div>' + barChart(wk.map((w) => w.st.z2), lab, { ref: db.settings.z2target || 210, min: 30 }) + '<div class="muted">Dashed line: weekly target (' + (db.settings.z2target || 210) + " min), set under Zone 2.</div></div>";
+  if (feat("zone2Target")) h += '<div class="card"><div class="h3">Zone 2 minutes per week</div>' + barChart(wk.map((w) => w.st.z2), lab, { ref: db.settings.z2target || 210, min: 30 }) + '<div class="muted">Dashed line: weekly target (' + (db.settings.z2target || 210) + " min), set under Zone 2.</div></div>";
+  else h += '<div class="card"><div class="h3">Zone 2 minutes per week</div>' + barChart(wk.map((w) => w.st.z2), lab, { min: 30 }) + '<div class="muted">Last 12 weeks.</div></div>';
   return h;
 }
 function vZone2() {
   const s = db.settings, wk = weeksBack(12), cur = wk[wk.length - 1].st, tgt = s.z2target || 210;
   let h = '<div class="card"><div class="h3">Zone 2 settings</div><div class="grid2"><label class="muted">Heart rate from (bpm)<input class="f" inputmode="numeric" data-in="setting" data-k="z2lo" value="' + (s.z2lo || 115) + '"></label>' +
     '<label class="muted">Heart rate to (bpm)<input class="f" inputmode="numeric" data-in="setting" data-k="z2hi" value="' + (s.z2hi || 128) + '"></label></div>' +
-    '<label class="muted" style="display:block;margin-top:8px">Weekly target (minutes)<input class="f" inputmode="numeric" data-in="setting" data-k="z2target" value="' + tgt + '"></label>' +
+    (feat("zone2Target") ? '<label class="muted" style="display:block;margin-top:8px">Weekly target (minutes)<input class="f" inputmode="numeric" data-in="setting" data-k="z2target" value="' + tgt + '"></label>' : "") +
     '<div class="muted" style="margin-top:6px">Default range 115–128 bpm, which you can change. The talk test still decides Zone 2: you should be able to speak in full sentences. A Bluetooth heart-rate strap, if your browser supports it, shows live Zone 2 on the Workout screen.</div></div>';
-  h += '<div class="card"><div class="grid2"><div class="stat"><b>' + cur.z2 + ' <small style="font-size:13px">/ ' + tgt + '</small></b><span class="muted">Zone 2 minutes this week</span></div>' +
+  const hint = z2Hint();
+  if (hint) h += '<div class="card"><div class="h3">Hint from your profile</div><div class="muted">Based on ' + esc(hint.method) + ", a typical range is <b>" + hint.lo + "–" + hint.hi + " bpm</b>.</div><button class=\"btn sm block\" data-act=\"useZ2Hint\" style=\"margin-top:8px\">Use this range</button></div>";
+  h += '<div class="card"><div class="grid2"><div class="stat"><b>' + cur.z2 + (feat("zone2Target") ? ' <small style="font-size:13px">/ ' + tgt + "</small>" : "") + '</b><span class="muted">Zone 2 minutes this week</span></div>' +
     '<div class="stat"><b>' + s.z2lo + "–" + s.z2hi + '</b><span class="muted">Zone 2 range (bpm)</span></div></div></div>';
-  h += '<div class="card"><div class="h3">Zone 2 minutes per week</div>' + barChart(wk.map((w) => w.st.z2), wk.map((w) => fmtD(w.start).slice(0, 5)), { ref: tgt, min: 30 }) + '<div class="muted">Last 12 weeks. Minutes come from a heart-rate session or from time logged on a Zone 2 exercise.</div></div>';
+  h += '<div class="card"><div class="h3">Zone 2 minutes per week</div>' + barChart(wk.map((w) => w.st.z2), wk.map((w) => fmtD(w.start).slice(0, 5)), { ref: feat("zone2Target") ? tgt : 0, min: 30 }) + '<div class="muted">Last 12 weeks. Minutes come from a heart-rate session or from time logged on a Zone 2 exercise.</div></div>';
   return h;
 }
 function vStats() {
@@ -1209,34 +1853,6 @@ function vStats() {
 }
 
 /* ---------- Settings (whole app) and Workout options ---------- */
-function vSettings() {
-  const s = db.settings, standalone = window.matchMedia("(display-mode: standalone)").matches || navigator.standalone;
-  const daysSince = s.lastBackup ? Math.floor((Date.now() - s.lastBackup) / 864e5) : null;
-  let h = "";
-  if (!standalone) h += '<div class="card" style="border-color:var(--acc)"><div class="h3">📲 Install as an app</div><div style="font-size:15px"><b>iPhone:</b> in Safari tap Share (□↑) › <b>Add to Home Screen</b> › Add.<br><b>iMac:</b> in Safari choose File › <b>Add to Dock</b>.<br><span class="muted">Then it opens full-screen, works offline and needs no sign-in.</span></div></div>';
-  h += '<div class="card"><div class="h3">You</div><label class="muted">Name (optional)<input class="f" data-in="setting" data-k="displayName" value="' + esc(s.displayName || "") + '" placeholder="Shown on the home screen"></label>' +
-    '<div class="muted" style="margin-top:6px">Units: kilograms and centimetres. Zone 2 settings are under Stats › Zone 2.</div></div>';
-  h += '<div class="card" style="padding:4px 14px"><button class="toggle" style="width:100%;background:none;border-left:0;border-right:0;border-top:0;padding:0;text-align:left" data-act="toggle" data-k="stoic"><span class="grow">Daily Stoic line on the home screen</span>' + sw(s.stoic !== false) + "</button>" +
-    '<div class="muted" style="padding:8px 0 10px">One short quote a day from Marcus Aurelius or Epictetus (' + (typeof STOIC_QUOTES !== "undefined" ? STOIC_QUOTES : []).length + ' in the list). Translations: George Long (Meditations, 1862; Enchiridion and Discourses, 1877), public domain in the UK and the US.</div></div>';
-  h += '<div class="card"><div class="h3">Backup &amp; iPhone ↔ iMac</div>' +
-    '<div class="muted">No cloud account: data lives only on each device. ' + (daysSince == null ? "<b>No backup yet.</b>" : "Last backup " + fmtD(s.lastBackup) + (daysSince ? " (" + daysSince + " days ago)" : " (today)") + ".") + "</div>" +
-    '<button class="btn pri big block" data-act="exportJSON">⬆ Back up / send to iMac</button>' +
-    '<div class="muted" style="margin-top:6px">Opens the share sheet: choose <b>AirDrop</b> to another device, or <b>Save to Files</b>. On the other device open MOT Arete › Settings › Import.</div>' +
-    '<button class="btn big block" data-act="importFile">⬇ Import a backup file</button>' +
-    '<div class="muted" style="margin-top:6px">Import merges: nothing is deleted, matching items are updated. Works with MOT Gym and Gym Log Page backups too (jkm-gymlog format).</div>' +
-    '<details style="margin-top:10px"><summary>Paste, copy and CSV options</summary>' +
-    '<button class="btn block" data-act="copyJSON">Copy backup to clipboard</button>' +
-    '<textarea class="f" style="margin-top:8px" data-in="paste" placeholder="Paste a backup JSON">' + esc(ui.paste) + "</textarea>" +
-    '<div class="row" style="margin-top:8px"><button class="btn grow" data-act="pasteMerge">Merge in</button><button class="btn grow bad' + (armed("pasterep") ? " armed" : "") + '" data-act="pasteReplace">' + (armed("pasterep") ? "Tap again: replace all" : "Replace all") + "</button></div>" +
-    '<div class="row" style="margin-top:8px"><button class="btn sm grow" data-act="exportCSV">Workouts CSV</button><button class="btn sm grow" data-act="exportBodyCSV">Body CSV</button><button class="btn sm grow" data-act="exportBPCSV">BP CSV</button></div></details></div>';
-  h += '<div class="card"><div class="h3">On this device</div><div class="muted">' + db.workouts.length + " workouts · " + db.templates.length + " routines · " + db.exercises.filter((e) => e.custom).length + " custom exercises · " + db.body.length + " body entries · " + (db.bp || []).length + " BP readings · " + (db.kit || []).length + " kit items</div>" +
-    (s.migratedFrom ? '<div class="muted" style="margin-top:4px">Your earlier MOT Gym data was copied in on first launch. The old copy was left untouched.</div>' : "") +
-    '<div class="muted" id="persistInfo" style="margin-top:4px"></div>' +
-    '<button class="btn block" data-act="checkUpdate">Check for app update</button>' +
-    '<button class="btn block bad' + (armed("wipe") ? " armed" : "") + '" data-act="wipe">' + (armed("wipe") ? "Tap again to delete EVERYTHING" : "Delete all data on this device") + "</button>" +
-    '<div class="muted" style="margin-top:10px">MOT Arete ' + APP_VERSION + " · offline · no sign-in · no tracking</div></div>";
-  return h;
-}
 function vWorkoutOpts() {
   const s = db.settings;
   let h = vKit();
@@ -1258,23 +1874,30 @@ function vWorkoutOpts() {
    ===================================================================== */
 const TITLES = { workout: "Workout", routines: "Routines", history: "History", exercises: "Exercises", options: "Options" };
 function render() {
-  const setup = !db.settings.setupDone;
-  document.body.classList.toggle("setup-mode", setup);
-  if (setup) {
-    $("#title").textContent = "Set up";
-    $("#view").innerHTML = vSetup();
+  const picking = !!(ui.picking || !meta.currentId || !ui.currentUnlocked);
+  document.body.classList.toggle("setup-mode", picking);
+  document.body.classList.toggle("picker-mode", picking);
+  if (picking) {
+    $("#title").textContent = (meta.profiles && meta.profiles.length && !ui.adding) ? "Profiles" : "MOT Arete";
+    if (!db) db = defaults();
+    $("#view").innerHTML = vPicker();
     renderSheet();
     return;
   }
-  const sec = ui.sec, inWorkout = sec === "workout";
+  const sec = ui.sec === "stats" ? "me" : ui.sec, inWorkout = sec === "workout";
   document.body.classList.toggle("at-home", sec === "home");
   document.body.classList.toggle("nobar", !inWorkout);
   document.body.dataset.sec = sec;
   let title, v;
   if (sec === "home") { title = "MOT Arete"; v = vHome; }
   else if (inWorkout) { title = db.active && ui.tab === "workout" ? "Workout in progress" : TITLES[ui.tab]; v = { workout: vWorkout, routines: vRoutines, history: vHistory, exercises: vExercises, options: vWorkoutOpts }[ui.tab] || vWorkout; }
-  else if (sec === "stats") { title = "Stats"; v = vStats; }
-  else if (sec === "settings") { title = "Settings"; v = vSettings; }
+  else if (sec === "me") { title = "Me"; v = vMe; }
+  else if (sec === "install") { title = "Add to Home Screen"; v = vInstall; }
+  else if (sec === "backup") { title = "Back up"; v = vBackupHelp; }
+  else if (sec === "settings") {
+    title = { details: "My Details", security: "Security", features: "Features" }[ui.setPage] || "Settings";
+    v = vSettings;
+  }
   else { title = (secOf(sec) || { name: "MOT Arete" }).name; v = () => vSoon(sec); }
   $("#title").textContent = title;
   document.querySelectorAll("#tabs button").forEach((b) => { b.classList.toggle("on", b.dataset.tab === ui.tab); b.classList.toggle("live", b.dataset.tab === "workout" && !!db.active); });
@@ -1336,7 +1959,7 @@ const A = {
   exUp: (el) => { const i = I(el, "e"); editActive((x) => { const E = x.exercises; E.splice(i - 1, 0, E.splice(i, 1)[0]); }); ui.more = null; render(); },
   rmEx: (el) => { const i = I(el, "e"); twoTap("rmex" + i, () => { editActive((x) => { x.exercises.splice(i, 1); }); ui.more = null; render(); }); },
   exRest: (el) => { const i = I(el, "e"), cur = db.active.exercises[i].rest || 0; const nx = REST_OPTS[(REST_OPTS.indexOf(cur) + 1) % REST_OPTS.length]; editActive((x) => { x.exercises[i].rest = nx || null; }); toast("Rest for this exercise: " + (nx ? clock(nx) : "default (" + clock(db.settings.rest) + ")")); render(); },
-  restAdj: (el) => { const d = I(el, "v"); if (!ui.rest) { ui.nextRest = Math.max(15, (ui.nextRest || db.settings.rest) + d); paintTimers(); return; } ui.rest.end += d * 1000; ui.rest.total = Math.max(5, ui.rest.total + d); localStorage.setItem(REST_KEY, JSON.stringify(ui.rest)); paintTimers(); },
+  restAdj: (el) => { const d = I(el, "v"); if (!ui.rest) { ui.nextRest = Math.max(15, (ui.nextRest || db.settings.rest) + d); paintTimers(); return; } ui.rest.end += d * 1000; ui.rest.total = Math.max(5, ui.rest.total + d); localStorage.setItem(restKey(), JSON.stringify(ui.rest)); paintTimers(); },
   restSkip: () => { if (ui.rest) stopRest(); else startRest(ui.nextRest || db.settings.rest); },
   hrConnect: () => connectHR(),
   tools: (el) => { const i = I(el, "e"), we = db.active.exercises[i], ws = we.sets.find((s) => s.type !== "W") || we.sets[0], sg = suggestion(we); const w = (ws && (ws.w || (ws.ph && ws.ph.w))) || (sg && sg.w) || (prevFor(we, we.sets.indexOf(ws)) || {}).w || ""; ui.tools = { e: i, exId: we.exId, w: w ? String(w) : "" }; ui.sheet = "tools"; render(); $("#sheetInner").scrollTop = 0; },
@@ -1385,9 +2008,13 @@ const A = {
   rbRest: (el) => { const we = ui.rb.exercises[I(el, "e")]; we.rest = REST_OPTS[(REST_OPTS.indexOf(we.rest || 0) + 1) % REST_OPTS.length] || null; renderSheet(); },
   rbKind: (el) => { const we = ui.rb.exercises[I(el, "e")]; we.kind = we.kind === "posture" ? "yates" : "posture"; renderSheet(); },
   /* history, week, body, BP */
-    goWeek: () => { ui.sec = "stats"; ui.stTab = "week"; ui.weekOff = 0; render(); window.scrollTo(0, 0); },
-  go: (el) => { closeSheet(); ui.arm = null; ui.more = null; ui.sec = el.dataset.v; render(); window.scrollTo(0, 0); },
-  home: () => { closeSheet(); ui.arm = null; ui.more = null; ui.sec = "home"; render(); window.scrollTo(0, 0); },
+    goWeek: () => { ui.sec = "me"; ui.stTab = "week"; ui.weekOff = 0; render(); window.scrollTo(0, 0); },
+  go: (el) => { closeSheet(); ui.arm = null; ui.more = null; ui.sec = el.dataset.v === "stats" ? "me" : el.dataset.v; ui.setPage = null; render(); window.scrollTo(0, 0); },
+  home: () => {
+    if (ui.sec === "settings" && ui.setPage) { ui.setPage = null; ui.secForm = {}; render(); window.scrollTo(0, 0); return; }
+    if (ui.picking && ui.currentUnlocked && meta.currentId) { ui.picking = false; ui.adding = false; ui.unlockId = null; ui.sec = "home"; render(); window.scrollTo(0, 0); return; }
+    closeSheet(); ui.arm = null; ui.more = null; ui.sec = "home"; ui.setPage = null; render(); window.scrollTo(0, 0);
+  },
   stTab: (el) => { ui.stTab = el.dataset.v; ui.arm = null; render(); },
   weekNav: (el) => { ui.weekOff = Math.max(0, (ui.weekOff || 0) + I(el, "v")); render(); },
   openW: (el) => { ui.openW = ui.openW === el.dataset.id ? null : el.dataset.id; render(); },
@@ -1421,20 +2048,97 @@ const A = {
   sheetClose: () => { closeSheet(); render(); },
   delEx: () => twoTap("delex", () => { const id = ui.exId; update((d) => { d.exercises = d.exercises.filter((x) => x.id !== id); }); closeSheet(); render(); }),
   /* first-run setup */
-  setupGo: () => {
-    const s = ui.setup || {};
-    const lo = Math.max(40, Math.round(num(s.z2lo) || 115));
-    const hi = Math.max(lo + 1, Math.round(num(s.z2hi) || 128));
-    update((d) => {
-      d.settings.displayName = (s.name || "").trim();
-      d.settings.z2lo = lo; d.settings.z2hi = hi;
-      d.settings.blockStart = s.blockStart || "";
-      d.settings.deloadEvery = Math.max(2, Math.round(num(s.deloadEvery) || 6));
-      d.settings.setupDone = true;
-    });
-    if (s.loadProg) loadProgramme();
-    toast("You're set. Data stays on this phone."); render();
+  /* profile, security, features */
+  createProfile: () => { createProfileFromForm(false); },
+  importForNew: () => { createProfileFromForm(true); },
+  addProfile: () => { ui.adding = true; ui.unlockId = null; ui.picker = { name: "", dob: "", stay: true, admin: "", admin2: "" }; render(); },
+  pickUnlock: (el) => { ui.unlockId = el.dataset.id; ui.adding = false; ui.picker = Object.assign({}, ui.picker, { code: "", dob: "", stay: true }); render(); },
+  pickCancel: () => { ui.adding = false; ui.unlockId = null; if (ui.currentUnlocked && meta.currentId) { ui.picking = false; ui.sec = "home"; } render(); },
+  pickerBack: () => { ui.picking = false; ui.adding = false; ui.unlockId = null; ui.sec = "home"; render(); },
+  unlockGo: () => {
+    const f = ui.picker || {};
+    const entered = f.code || f.dob || "";
+    openProfile(ui.unlockId, entered, f.stay !== false);
   },
+  switchProfile: () => { if (db && meta.currentId) save(); ui.picking = true; ui.adding = false; ui.unlockId = null; ui.setPage = null; render(); window.scrollTo(0, 0); },
+  logOut: () => {
+    if (db && meta.currentId) save();
+    meta.currentId = null; meta.stayOnProfile = false; saveMeta();
+    ui.picking = true; ui.currentUnlocked = false; ui.unlockId = null; ui.setPage = null; ui.sec = "home";
+    db = defaults();
+    render(); window.scrollTo(0, 0);
+  },
+  setPage: (el) => { ui.setPage = el.dataset.v; ui.secForm = {}; render(); window.scrollTo(0, 0); },
+  featToggle: (el) => {
+    const k = el.dataset.k;
+    update((d) => {
+      d.settings.features = d.settings.features || defaultFeatures();
+      d.settings.features[k] = !feat(k);
+      if (k === "stoic") d.settings.stoic = d.settings.features.stoic;
+    });
+    render();
+  },
+  dismissNudge: (el) => {
+    const k = el.dataset.k;
+    update((d) => {
+      if (k === "install") d.settings.installNudgeDismissed = true;
+      if (k === "backup") d.settings.backupNudgeDismissed = true;
+    });
+    render();
+  },
+  openInstall: () => { ui.sec = "install"; render(); window.scrollTo(0, 0); },
+  openBackup: () => { ui.sec = "backup"; render(); window.scrollTo(0, 0); },
+  useZ2Hint: () => {
+    const hint = z2Hint(); if (!hint) return;
+    update((d) => { d.settings.z2lo = hint.lo; d.settings.z2hi = hint.hi; });
+    toast("Zone 2 range set to " + hint.lo + "–" + hint.hi + " bpm");
+    render();
+  },
+  changeCode: () => {
+    const f = ui.secForm || {};
+    (async () => {
+      const ok = await verifyProfileCode(db, f.current);
+      if (!ok) return toast("The current date of birth or code does not match");
+      const a = only6(f.next), b = only6(f.next2);
+      if (!a) return toast("Choose a new 6-digit code");
+      if (a !== b) return toast("The new code and its confirmation do not match");
+      const rec = await makePinRecord(a);
+      update((d) => { d.profile = d.profile || defaultProfile(); d.profile.pin = rec; });
+      ui.secForm = {};
+      toast("Profile code changed. The digits are not stored.");
+      render();
+    })();
+  },
+  resetCode: () => {
+    const f = ui.secForm || {};
+    (async () => {
+      if (!meta.adminPin || !meta.adminPin.hash) return toast("No device admin PIN is set on this device");
+      const pin = only6(f.admin);
+      if (!pin || !(await verifyHash(meta.adminPin, pin))) return toast("That device admin PIN does not match");
+      update((d) => { d.profile = d.profile || defaultProfile(); d.profile.pin = null; });
+      ui.secForm = {};
+      toast("Code reset to this profile’s date of birth");
+      render();
+    })();
+  },
+  changeAdmin: () => {
+    const f = ui.secForm || {};
+    (async () => {
+      if (!meta.adminPin || !meta.adminPin.hash) return toast("No device admin PIN is set on this device");
+      const cur = only6(f.adminCur);
+      if (!cur || !(await verifyHash(meta.adminPin, cur))) return toast("The current admin PIN does not match");
+      const a = only6(f.adminNew), b = only6(f.adminNew2);
+      if (!a) return toast("Choose a new 6-digit admin PIN");
+      if (a !== b) return toast("The new admin PIN and its confirmation do not match");
+      meta.adminPin = await makePinRecord(a);
+      saveMeta();
+      ui.secForm = {};
+      toast("Device admin PIN changed. The digits are not stored.");
+      render();
+    })();
+  },
+  emailResetStub: () => { requestEmailReset(); },
+
   /* kit */
   kitNew: () => { ui.kitEdit = { id: uid(), name: "", notes: "", kind: "attachment", exIds: [] }; render(); },
   kitEdit: (el) => { const k = (db.kit || []).find((x) => x.id === el.dataset.id); if (k) { ui.kitEdit = clone(k); render(); } },
@@ -1469,7 +2173,7 @@ const A = {
   exportBodyCSV: () => shareFile("MOT-Arete.body." + fmtD(Date.now()) + ".csv", buildBodyCSV(), "text/csv"),
   exportBPCSV: () => shareFile("MOT-Arete.bp." + fmtD(Date.now()) + ".csv", "date,time,systolic,diastolic,pulse,notes\r\n" + (db.bp || []).slice().sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time)).map((b) => [b.date, b.time, b.sys, b.dia, b.pulse, b.notes].map(csvCell).join(",")).join("\r\n"), "text/csv"),
   checkUpdate: async () => { try { const r = await navigator.serviceWorker.getRegistration(); if (r) await r.update(); toast("Checked. Any update loads next time you open the app."); } catch (e) { toast("Offline: try again with signal"); } },
-  wipe: () => twoTap("wipe", () => { db = defaults(); save(); stopRest(); ui.summary = null; ui.setup = null; ui.kitEdit = null; toast("All data deleted"); render(); })
+  wipe: () => twoTap("wipe", () => { wipeAllLocal().then(() => { toast("All data deleted"); render(); }); }),
 };
 const mkObj = (el) => (el.dataset.scope === "pick" ? ui.pick.mk : ui.newEx);
 /* Add the ticked exercises from the picker to the workout or the routine being built. */
@@ -1519,7 +2223,39 @@ const IN = {
   mk: (el) => { mkObj(el)[el.dataset.k] = el.value; },
   paste: (el) => { ui.paste = el.value; },
   setup: (el) => { ui.setup = ui.setup || {}; ui.setup[el.dataset.k] = el.dataset.k === "loadProg" ? el.checked : el.value; },
-  kitf: (el) => { if (ui.kitEdit) ui.kitEdit[el.dataset.k] = el.value; }
+  kitf: (el) => { if (ui.kitEdit) ui.kitEdit[el.dataset.k] = el.value; },
+  picker: (el) => {
+    ui.picker = ui.picker || {};
+    const k = el.dataset.k;
+    if (k === "stay") ui.picker.stay = el.checked;
+    else {
+      if (el.classList.contains("dob-in")) maskDobField(el);
+      ui.picker[k] = el.value;
+    }
+  },
+  prof: (el) => {
+    const k = el.dataset.k;
+    if (k === "dob") maskDobField(el);
+    const raw = el.value;
+    update((d) => {
+      d.profile = d.profile || defaultProfile();
+      if (k === "dob") {
+        const iso = parseDob(raw);
+        if (iso) d.profile.dob = iso;
+      } else if (["height", "weight", "waist", "rhr"].includes(k)) d.profile[k] = num(raw);
+      else d.profile[k] = raw;
+      if (k === "name") d.settings.displayName = String(raw || "").trim();
+    });
+  },
+  secForm: (el) => {
+    ui.secForm = ui.secForm || {};
+    if (el.classList.contains("dob-in")) maskDobField(el);
+    ui.secForm[el.dataset.k] = el.value;
+  },
+  featNum: (el) => {
+    const k = el.dataset.k, n = Math.max(1, Math.min(120, Math.round(num(el.value) || 5)));
+    update((d) => { d.settings.features = d.settings.features || defaultFeatures(); d.settings.features[k] = n; });
+  }
 };
 
 /* =====================================================================
@@ -1530,16 +2266,22 @@ function wire() {
     unlockAudio();
     const tabBtn = e.target.closest("#tabs button");
     if (tabBtn) { ui.sec = "workout"; ui.tab = tabBtn.dataset.tab; ui.arm = null; ui.more = null; closeSheet(); render(); window.scrollTo(0, 0); return; }
+    bumpActive();
     const el = e.target.closest("[data-act]");
-    if (el && A[el.dataset.act] && !el.disabled) A[el.dataset.act](el);
+    if (el && A[el.dataset.act] && !el.disabled) {
+      const r = A[el.dataset.act](el);
+      if (r && r.then) r.catch((err) => { console.error(err); toast("Something went wrong"); });
+    }
   });
   document.addEventListener("touchstart", unlockAudio, { passive: true, once: true });
   document.addEventListener("input", (e) => { const el = e.target.closest("[data-in]"); if (el && IN[el.dataset.in]) IN[el.dataset.in](el); });
   // the Deload settings re-render when you leave the box
   document.addEventListener("change", (e) => {
     const el = e.target;
-    if (el.dataset && el.dataset.in === "setting") render();
-    if (el.dataset && el.dataset.in === "setup" && el.dataset.k === "loadProg") { ui.setup = ui.setup || {}; ui.setup.loadProg = el.checked; }
+    if (!el.dataset) return;
+    if (el.dataset.in === "setting" || el.dataset.in === "prof" || el.dataset.in === "featNum") render();
+    if (el.dataset.in === "picker" && el.dataset.k === "stay") render();
+    if (el.dataset.in === "setup" && el.dataset.k === "loadProg") { ui.setup = ui.setup || {}; ui.setup.loadProg = el.checked; }
   });
   // select the whole value when tapping a number box, so typing replaces it
   document.addEventListener("focusin", (e) => { if (e.target.matches && e.target.matches(".set-row input")) setTimeout(() => e.target.select && e.target.select(), 0); });
@@ -1547,20 +2289,64 @@ function wire() {
     const f = e.target.files && e.target.files[0]; if (!f) return;
     const text = await f.text(); e.target.value = "";
     if (ui.fileMode === "bp" || /\.csv$/i.test(f.name)) { importBP(text); return; }
+    if (!meta.currentId || !ui.currentUnlocked) { toast("Create or open a profile first, then import into it"); return; }
     restore(text, db.workouts.length || db.templates.length ? "merge" : "replace"); // merge is the safe default
   });
   document.addEventListener("visibilitychange", () => { syncWakeLock(); paintTimers(); });
   setInterval(paintTimers, 500);
 }
+function hideSplash() {
+  document.body.classList.remove("splash-on");
+  const el = document.getElementById("splash");
+  if (!el || el.classList.contains("hide")) return;
+  el.classList.add("hide");
+  setTimeout(() => { el.classList.add("gone"); el.hidden = true; }, 450);
+}
 async function boot() {
-  db = lsLoad();
-  if (!db) { const fromIdb = await idb("readonly", (st) => st.get(KEY)); try { db = fromIdb ? migrate(JSON.parse(fromIdb)) : null; } catch (e) { db = null; } if (db) save(); }
-  let moved = false;
-  if (!db) { db = await loadLegacy(); if (db) { moved = true; save(); } }
-  if (!db) { db = defaults(); save(); }
-  wire(); render(); syncWakeLock();
-  if (moved) toast("Your MOT Gym data was copied into MOT Arete");
-  try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch (e) { /* ignore */ }
-  if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js", { scope: "./" }).catch(() => { /* needs https */ });
+  const t0 = Date.now();
+  meta = await loadMeta();
+  pendingLegacy = null;
+  ui.picking = true;
+  ui.currentUnlocked = false;
+  if (!meta.profiles.length) {
+    pendingLegacy = await readGymFrom(KEY, "motarete");
+    if (pendingLegacy) pendingLegacy.settings.migratedFrom = pendingLegacy.settings.migratedFrom || KEY;
+    if (!pendingLegacy) pendingLegacy = await loadLegacy();
+    db = defaults();
+    if (pendingLegacy && pendingLegacy.settings && pendingLegacy.settings.displayName) {
+      ui.picker = Object.assign({ stay: true }, ui.picker || {}, { name: pendingLegacy.settings.displayName });
+    }
+  } else if (meta.stayOnProfile && meta.currentId) {
+    const data = await loadProfileData(meta.currentId);
+    if (data) {
+      db = data;
+      if (feat("sharedDevice")) {
+        db = defaults();
+        ui.picking = true;
+        ui.currentUnlocked = false;
+      } else {
+        loadRest();
+        ui.picking = false;
+        ui.currentUnlocked = true;
+        ui.sec = "home";
+      }
+    } else { db = defaults(); }
+  } else {
+    db = defaults();
+    meta.currentId = null;
+  }
+  wire();
+  const waitMs = Math.max(0, 1000 - (Date.now() - t0));
+  const finish = () => {
+    hideSplash();
+    render();
+    syncWakeLock();
+    try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch (e) { /* ignore */ }
+    if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js", { scope: "./" }).catch(() => { /* needs https */ });
+  };
+  setTimeout(finish, waitMs);
+  setInterval(tickAutoLock, 5000);
+  document.addEventListener("pointerdown", bumpActive, { passive: true });
+  document.addEventListener("keydown", bumpActive);
 }
 boot();
