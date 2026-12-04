@@ -1,25 +1,37 @@
 /* =====================================================================
    MOT Arete: the all-in-one MOT health app (offline PWA), plain JavaScript.
    ---------------------------------------------------------------------
-   - Home screen of section tiles: Workout, Me (profile + stats), and
-     Breathe / Meditate / Sleep (coming soon, hideable). Optional Daily
-     Stoic line from quotes.js (no title; author and source under the quote).
+   - Home screen: heading and Stoic line, then a full-width Me tile titled
+     with the first name, then section tiles in A-Z order: Breathe,
+     Meditate, Nutrition, Sleep, Stretch, Workout (Meditate and Sleep coming
+     soon). Tiles are hideable. A small Switch control sits on the Me tile
+     only when Shared device mode is on (off by default). Reminders sit
+     below the tiles.
+   - v1.3.0 Nutrition: daily log and targets (calories, protein, carbs, fat,
+     fibre), water, caffeine, supplements with a daily tick-off, alcohol
+     (units, 14-unit guide) and a cheats and treats log. Medication is a
+     separate list on Me > Profile.
+   - v1.2.1 libraries: each of Workout, Equipment and Stretch has a master
+     Library and a per-profile "My" list (db.my) picked with on/off switches.
+     Exercises and stretches carry kit tags; "Only what I can do" hides
+     anything needing kit that is not switched on in My Equipment.
    - Several profiles per device, each with its own data under
      motarete.prof.<id>. A device registry lives at motarete.meta.v1.
      Existing single-user motarete.v1 data is absorbed into the first
      profile created. MOT Gym (motgym.v1) is copied in the same way when
      both apps share the same origin; otherwise use a backup export/import.
-   - A profile is opened with its date of birth, or a 6-digit code stored
-     only as a salted SHA-256 hash (never the plain digits). A device
-     admin PIN (also a salted hash, set when the first profile is created)
-     can reset a code back to date of birth.
+   - A profile is opened with a 6-digit PIN stored only as a salted SHA-256
+     hash (never the plain digits). Profiles that came from an import file
+     have no PIN yet, so their date of birth as six digits (ddmmyy) is the
+     PIN. A device admin PIN (also hashed, set under Settings > Account)
+     can reset a PIN back to the date of birth.
    - The UI is rebuilt from state with render(); clicks are handled by one
      delegated listener using data-act="..." attributes; typing in inputs
      updates state directly (no re-render) so the keyboard stays open.
    ===================================================================== */
 "use strict";
 
-const APP_VERSION = "1.1.0";
+const APP_VERSION = "1.3.0";
 const KEY = "motarete.v1";
 const LEGACY_KEY = "motgym.v1";   // MOT Gym, copied in once on first launch
 const LEGACY_IDB = "motgym";
@@ -64,18 +76,24 @@ const MONTHS = ["January", "February", "March", "April", "May", "June", "July", 
 function seedExercises() {
   const out = [];
   Object.keys(SEED).forEach((p) => SEED[p].forEach((raw) => { const [name, type] = raw.split(":"); out.push({ id: "x-" + slug(name), name, part: p, type: type || "weight", custom: false }); }));
+  out.forEach((e) => { e.needs = autoNeeds(e); });
   return out;
 }
 function defaults() {
-  return { app: "MOT Arete", format: "jkm-gymlog", schema: 1, units: { weight: "kg", distance: "km", length: "cm" },
+  const o = { app: "MOT Arete", format: "jkm-gymlog", schema: 1, units: { weight: "kg", distance: "km", length: "cm" },
     settings: { rest: 150, sound: true, vibrate: true, theme: "dark", awake: true, rpe: false, blockStart: "", deloadEvery: 6, lastBackup: null, bar: 20,
       displayName: "", z2lo: 115, z2hi: 128, z2target: 210, stoic: true, setupDone: false, progLoaded: false,
-      features: defaultFeatures(), installNudgeDismissed: false, backupNudgeDismissed: false },
+      features: defaultFeatures(), installNudgeDismissed: false, backupNudgeDismissed: false, libV: 2 },
     profile: defaultProfile(),
-    exercises: seedExercises(), workouts: [], templates: [], body: [], bp: [], kit: [], active: null, rest: null };
+    exercises: seedExercises(), workouts: [], templates: [], body: [], bp: [], kit: seedKit(),
+    stretches: seedStretches(), stretchRoutines: seedStretchRoutines(), stretchLog: [], breathLog: [],
+    my: { workouts: {}, equipment: {}, stretching: defaultMyStretching() }, nutrition: defaultNutrition(), medication: [], active: null, rest: null };
+  progExercisesInto(o);
+  return o;
 }
 /* Make any loaded/imported object safe to use (fills gaps, adds new seed exercises). */
 function migrate(j) {
+  const legacy = !(j.settings && j.settings.libV);   // a v1.1.x profile: keep everything visible
   const d = defaults();
   j.settings = Object.assign(d.settings, j.settings || {});
   ["workouts", "templates", "body", "exercises", "bp", "kit"].forEach((k) => { if (!Array.isArray(j[k])) j[k] = []; });
@@ -91,6 +109,9 @@ function migrate(j) {
   if (j.workouts.length || j.templates.length || (j.bp && j.bp.length) || j.settings.setupDone) j.settings.setupDone = true;
   const have = new Set(j.exercises.map((e) => e.id));
   d.exercises.forEach((e) => { if (!have.has(e.id)) j.exercises.push(e); });
+  libMigrate(j, legacy);
+  nutMigrate(j);
+  j.settings.libV = 2;
   j.units = d.units; j.app = d.app; j.format = d.format; j.schema = 1; j.rest = null;
   if (j.active === undefined) j.active = null;
   delete j.exportedAt; delete j.note;
@@ -158,13 +179,18 @@ const restKey = () => (meta.currentId ? profileKey(meta.currentId) + ".rest" : "
 /* Feature flags live on each profile so they are easy to add to later:
    put a new entry in FEATURES and it appears under Settings › Features. */
 const FEATURES = [
-  { id: "sharedDevice", label: "Shared device mode", blurb: "Show the profile list every time this app is opened, and lock this profile after a stretch of no use. The “Stay on this profile” tick is not used while this is on.", def: false,
+  { id: "sharedDevice", label: "Shared device mode", blurb: "Show the profile list every time this app is opened, and lock this profile after a stretch of no use. The “Stay on this profile” tick is not used while this is on. When this is on, you can also switch profiles by tapping the name on the home screen. Off by default.", def: false,
     extra: { id: "lockMinutes", label: "Lock after (minutes of no use)", type: "number", def: 5, min: 1, max: 120 } },
   { id: "stoic", label: "Daily Stoic line", blurb: "Show a short quote on the home screen.", def: true },
-  { id: "tileBreathe", label: "Breathe tile", blurb: "Show the Breathe tile on the home screen (coming soon).", def: true },
+  { id: "tileStretch", label: "Stretch tile", blurb: "Show the Stretch tile on the home screen.", def: true },
+  { id: "tileNutrition", label: "Nutrition tile", blurb: "Show the Nutrition tile on the home screen.", def: true },
+  { id: "tileBreathe", label: "Breathe tile", blurb: "Show the Breathe tile on the home screen.", def: true },
   { id: "tileMeditate", label: "Meditate tile", blurb: "Show the Meditate tile on the home screen (coming soon).", def: true },
   { id: "tileSleep", label: "Sleep tile", blurb: "Show the Sleep tile on the home screen (coming soon).", def: true },
   { id: "zone2Target", label: "Zone 2 target", blurb: "Show a weekly Zone 2 minutes target in Stats.", def: true },
+  { id: "weeklySnapshot", label: "Weekly snapshot on Me", blurb: "Weight against your goal, blood pressure and Zone 2 minutes for this week, at the top of Me.", def: true },
+  { id: "nutritionSnapshot", label: "Nutrition in weekly snapshot", blurb: "Average calories and protein, and alcohol units, on the Me “This week” card.", def: true },
+  { id: "onlyMyKit", label: "Only what I can do", blurb: "Hide exercises, routines and stretches that need kit you have not switched on in My Equipment. Bodyweight is always available.", def: true },
   { id: "nudgeInstall", label: "Add to Home Screen reminder", blurb: "Occasionally suggest adding MOT Arete to the Home Screen.", def: true },
   { id: "nudgeBackup", label: "Backup reminder", blurb: "Suggest a backup once you have some data on this profile.", def: true }
 ];
@@ -175,7 +201,7 @@ function defaultFeatures() {
   return o;
 }
 function defaultProfile() {
-  return { name: "", dob: "", height: null, weight: null, waist: null, rhr: null, activity: "", goal: "", firstName: "", lastName: "", phone: "", email: "", pin: null };
+  return { name: "", dob: "", height: null, weight: null, waist: null, rhr: null, activity: "", goal: "", goalWeight: null, firstName: "", lastName: "", phone: "", email: "", pin: null };
 }
 function emptyMeta() { return { profiles: [], currentId: null, stayOnProfile: false, adminPin: null }; }
 function feat(id) {
@@ -399,11 +425,21 @@ function hasRealData() {
 }
 function homeSections() {
   return SECTIONS.filter((x) => {
+    if (x.id === "me") return false;   // Me has its own full-width tile above the grid
+    if (x.id === "nutrition") return feat("tileNutrition") !== false;
+    if (x.id === "stretch") return feat("tileStretch") !== false;
     if (x.id === "breathe") return feat("tileBreathe") !== false;
     if (x.id === "meditate") return feat("tileMeditate") !== false;
     if (x.id === "sleep") return feat("tileSleep") !== false;
     return true;
-  });
+  }).slice().sort((a, b) => a.name.localeCompare(b.name, "en"));
+}
+/* First name only on the home screen. Falls back to the first word of the profile name. */
+function homeFirstName() {
+  const p = (db && db.profile) || {}, first = String(p.firstName || "").trim();
+  if (first) return first;
+  const n = String(p.name || (db && db.settings && db.settings.displayName) || "").trim();
+  return n ? n.split(/\s+/)[0] : "";
 }
 function isStandalone() { return window.matchMedia("(display-mode: standalone)").matches || !!navigator.standalone; }
 
@@ -458,32 +494,25 @@ function lockToPicker(msg) {
 
 async function createProfileFromForm(andImport) {
   const f = ui.picker || {};
-  const name = String(f.name || "").trim();
-  const dob = parseDob(f.dob || f.code || "");
-  if (!name) { toast("Enter a name"); return false; }
-  if (!dob) { toast("Enter a date of birth as dd/mm/yy"); return false; }
-  const isFirst = !meta.profiles.length;
-  if (isFirst && !meta.adminPin) {
-    const a = only6(f.admin), b = only6(f.admin2);
-    if (!a) { toast("Choose a 6-digit device admin PIN"); return false; }
-    if (a !== b) { toast("The device admin PIN and its confirmation do not match"); return false; }
-    meta.adminPin = await makePinRecord(a);
-  }
+  const first = String(f.first || "").trim(), last = String(f.last || "").trim();
+  if (!first) { toast("Enter your first name"); return false; }
+  const pin = only6(f.pin);
+  if (!pin) { toast("Choose a 6-digit PIN"); return false; }
   const id = uid();
-  let data, notice = "";
+  let data;
   if (pendingLegacy) {
     data = migrate(pendingLegacy);
     const from = data.settings.migratedFrom || KEY;
     pendingLegacy = null;
     if (from === KEY) clearOldUserKey();
-    notice = from === LEGACY_KEY ? "Your MOT Gym data was copied in for this profile" : "Existing data on this device was kept for this profile";
   } else {
     data = defaults();
   }
-  data.profile = Object.assign(defaultProfile(), data.profile || {}, { name, dob, pin: null });
-  data.settings.displayName = name;
+  const rec = await makePinRecord(pin);
+  data.profile = Object.assign(defaultProfile(), data.profile || {}, { name: first, firstName: first, lastName: last, pin: rec });
+  data.settings.displayName = first;
   data.settings.setupDone = true;
-  meta.profiles.push({ id, name, dob, hasPin: false });
+  meta.profiles.push({ id, name: first, dob: data.profile.dob || "", hasPin: true });
   meta.currentId = id;
   const shared = !!(data.settings.features && data.settings.features.sharedDevice);
   meta.stayOnProfile = shared ? false : f.stay !== false;
@@ -499,7 +528,6 @@ async function createProfileFromForm(andImport) {
   loadRest();
   bumpActive();
   render();
-  if (notice) toast(notice);
   if (andImport) setTimeout(() => { ui.fileMode = "json"; $("#fileIn").click(); }, 50);
   return true;
 }
@@ -510,7 +538,7 @@ async function openProfile(id, entered, stay) {
   const data = await loadProfileData(id);
   if (!data) { toast("Could not load that profile"); return false; }
   const ok = await verifyProfileCode(data, entered);
-  if (!ok) { toast((data.profile && data.profile.pin && data.profile.pin.hash) ? "That code does not match" : "That date of birth does not match"); return false; }
+  if (!ok) { toast("That PIN does not match"); return false; }
   if (meta.currentId && meta.currentId !== id && db && ui.currentUnlocked) save();
   db = data;
   meta.currentId = id;
@@ -531,31 +559,22 @@ async function openProfile(id, entered, stay) {
 
 /* ---------- profile picker, Me, settings pages ---------- */
 function vPicker() {
-  const f = ui.picker || (ui.picker = { name: "", dob: "", stay: true, admin: "", admin2: "" });
+  const f = ui.picker || (ui.picker = { first: "", last: "", pin: "", stay: true });
   const list = meta.profiles || [];
   const canCancel = !!(ui.currentUnlocked && meta.currentId);
+  const pinBox = (k, val, auto) => '<input class="f pin-in" type="password" inputmode="numeric" maxlength="6" autocomplete="' + auto + '" data-in="picker" data-k="' + k + '" value="' + esc(val || "") + '" placeholder="••••••" aria-label="6-digit PIN">';
   let h = "";
-  if (pendingLegacy && !list.length) {
-    h += '<div class="card" style="border-color:var(--bronze)"><div class="h3">Data already on this device</div><div>We found existing MOT Arete or MOT Gym data in this browser. Enter a name and date of birth and it will be kept for this first profile. The old MOT Gym copy, if any, is left untouched.</div></div>';
-  }
   if (list.length && !ui.adding) {
     h += '<div class="card"><div class="h3">Who is this for?</div><div class="muted">Choose a profile on this device. Each person has their own data.</div>';
     list.forEach((p) => {
       const age = ageYears(p.dob);
-      h += '<button class="btn block left" data-act="pickUnlock" data-id="' + p.id + '"><span class="grow"><b>' + esc(p.name) + '</b><span class="muted"> · ' + (age != null ? age + " years" : "date of birth set") + (p.hasPin ? " · code set" : "") + "</span></span><span>›</span></button>";
+      h += '<button class="btn block left" data-act="pickUnlock" data-id="' + p.id + '"><span class="grow"><b>' + esc(p.name) + '</b>' + (age != null ? '<span class="muted"> · ' + age + " years</span>" : "") + "</span><span>›</span></button>";
     });
     h += "</div>";
     if (ui.unlockId) {
       const p = list.find((x) => x.id === ui.unlockId) || {};
-      const hasPin = !!p.hasPin;
-      h += '<div class="card" style="border-color:var(--acc)"><div class="h3">' + esc(p.name || "Profile") + "</div>";
-      if (hasPin) {
-        h += '<label class="muted">6-digit code<input class="f" type="password" inputmode="numeric" maxlength="6" autocomplete="off" data-in="picker" data-k="code" value="' + esc(f.code || "") + '" placeholder="••••••"></label>';
-      } else {
-        h += dobField("picker", "code", f.code || f.dob || "") +
-          '<div class="muted" style="margin-top:6px">' + DOB_HINT + " If you have not set a code, this is the date of birth.</div>";
-      }
-      const sharedKnown = false;
+      h += '<div class="card" style="border-color:var(--acc)"><div class="h3">' + esc(p.name || "Profile") + "</div>" + pinBox("code", f.code, "off");
+      if (!p.hasPin) h += '<div class="muted" style="margin-top:6px">Your PIN is your date of birth as six digits (ddmmyy) until you set your own.</div>';
       h += '<label class="toggle stay-tick" style="width:100%;margin-top:10px"><span class="grow">Stay on this profile</span><input type="checkbox" data-in="picker" data-k="stay"' + (f.stay !== false ? " checked" : "") + ' style="width:22px;height:22px"></label>' +
         '<div class="muted">If this profile uses Shared device mode, the list is shown every time and this tick is ignored.</div>' +
         '<button class="btn pri big block" data-act="unlockGo">Open profile</button>' +
@@ -563,27 +582,20 @@ function vPicker() {
     }
     h += '<button class="btn block" data-act="addProfile">Add another person</button>';
     if (canCancel) h += '<button class="btn block" data-act="pickerBack">Back</button>';
-    h += '<div class="muted" style="margin-top:10px;text-align:center">MOT Arete ' + APP_VERSION + "</div>";
+    h += '<div class="muted" style="margin-top:10px;text-align:center">Arete ' + APP_VERSION + "</div>";
     return h;
   }
-  /* create / add form */
-  h += '<div class="card setup-card"><div class="h3">' + (list.length ? "Add a person" : "Welcome to MOT Arete") + "</div>" +
-    "<div>Your all-in-one health app. Each person on this device has their own profile and data. Nothing is sent anywhere: no sign-in, no tracking.</div></div>";
-  h += '<div class="card"><div class="h3">This profile</div>' +
-    '<label class="muted">Name<input class="f" data-in="picker" data-k="name" value="' + esc(f.name || "") + '" placeholder="Shown on this device" autocomplete="off"></label>' +
-    '<div style="margin-top:8px">' + dobField("picker", "dob", f.dob || "") + "</div>" +
-    '<div class="muted" style="margin-top:6px">Required. ' + DOB_HINT + ' Age and a Zone 2 hint are worked out from this.</div></div>';
-  if (!list.length && !meta.adminPin) {
-    h += '<div class="card"><div class="h3">Device admin PIN</div>' +
-      '<div class="muted">Set once on this device, when the first profile is created. You will need it if someone forgets a profile code and you want to reset that code back to their date of birth. It is not hard-coded and it is stored only as a salted hash on this device.</div>' +
-      '<label class="muted" style="display:block;margin-top:8px">Choose a 6-digit PIN<input class="f" type="password" inputmode="numeric" maxlength="6" autocomplete="new-password" data-in="picker" data-k="admin" value="' + esc(f.admin || "") + '" placeholder="••••••"></label>' +
-      '<label class="muted" style="display:block;margin-top:8px">Confirm PIN<input class="f" type="password" inputmode="numeric" maxlength="6" autocomplete="new-password" data-in="picker" data-k="admin2" value="' + esc(f.admin2 || "") + '" placeholder="••••••"></label></div>';
-  }
+  /* create / add form: first name, last name, PIN. Nothing else. */
+  h += '<div class="welcome"><h2>' + (list.length ? "Add a person" : "Welcome to Arete") + "</h2>" + (list.length ? "" : '<div class="welcome-sub">Your All-In-One Health App</div>') + "</div>";
+  if (pendingLegacy && !list.length) h += '<div class="found-line">Found your earlier workouts — they’ll be added to this profile</div>';
+  h += '<div class="card"><input class="f" data-in="picker" data-k="first" value="' + esc(f.first || "") + '" placeholder="First name" aria-label="First name" autocomplete="given-name">' +
+    '<input class="f" style="margin-top:8px" data-in="picker" data-k="last" value="' + esc(f.last || "") + '" placeholder="Last name" aria-label="Last name" autocomplete="family-name">' +
+    '<div style="margin-top:8px">' + pinBox("pin", f.pin, "new-password") + "</div></div>";
   h += '<label class="toggle stay-tick" style="width:100%"><span class="grow">Stay on this profile</span><input type="checkbox" data-in="picker" data-k="stay"' + (f.stay !== false ? " checked" : "") + ' style="width:22px;height:22px"></label>';
   h += '<button class="btn pri big block" data-act="createProfile">Create profile</button>';
   h += '<button class="btn block" data-act="importForNew">I have a backup to import</button>';
   if (list.length) h += '<button class="btn block" data-act="pickCancel">Cancel</button>';
-  h += '<div class="muted" style="margin-top:10px;text-align:center">MOT Arete ' + APP_VERSION + "</div>";
+  h += '<div class="muted" style="margin-top:10px;text-align:center">Arete ' + APP_VERSION + "</div>";
   return h;
 }
 
@@ -620,16 +632,18 @@ function vBackupHelp() {
 
 function vHome() {
   const s = db.settings, q = feat("stoic") !== false && s.stoic !== false ? quoteFor(dayIndex()) : null;
-  const name = (db.profile && db.profile.name) || s.displayName || "";
+  const meName = homeFirstName() || "Me", shared = feat("sharedDevice");
   let h = '<div class="home-head">' + markSVG(84) +
-    '<div class="home-brand">' + esc(titleCaseLine(HOME_LINE)) + "</div>" +
-    (name ? '<button type="button" class="home-who" data-act="switchProfile">' + esc(name) + '<span class="muted"> · tap to switch</span></button>' : "") +
-    "</div>";
+    '<div class="home-brand">' + esc(titleCaseLine(HOME_LINE)) + "</div></div>";
   if (q) h += '<div class="card quote"><blockquote>“' + niceQ(q.t) + '”</blockquote><div class="q-by">' + esc(q.a) + '</div><div class="q-src">' + esc(q.s) + '</div><div class="muted q-tr">Translation: ' + esc(q.tr) + "</div></div>";
-  h += nudgeCards();
   if (db.active) h += '<button class="btn block left resume" data-act="go" data-v="workout">' + icon("workout") + '<span class="grow">Workout in progress: ' + esc(db.active.name) + '</span><span>Resume ›</span></button>';
+  /* the full-width Me tile, titled with the first name */
+  h += '<div class="me-wrap"><button class="tile tile-me" data-act="go" data-v="me">' + icon("me", "tile-i") +
+    '<span class="tile-txt"><span class="tile-n">' + esc(meName) + '</span><span class="tile-b">Profile and Stats</span></span></button>' +
+    (shared ? '<button type="button" class="me-switch" data-act="switchProfile" aria-label="Switch profile">Switch</button>' : "") + "</div>";
   h += '<div class="tiles">' + homeSections().map((x) => '<button class="tile' + (x.live ? "" : " soon") + '" data-act="go" data-v="' + x.id + '">' + icon(x.id, "tile-i") +
     '<span class="tile-n">' + x.name + '</span><span class="tile-b">' + (x.live ? esc(x.blurb) : "Coming soon") + "</span></button>").join("") + "</div>";
+  h += '<div class="home-nudges">' + nudgeCards() + "</div>";
   h += '<div class="muted" style="text-align:center;margin-top:14px">Your data stays on this device. No sign-in, no tracking.</div>';
   return h;
 }
@@ -656,6 +670,9 @@ function vProfile() {
   h += fieldReason("Weight (kg)", "weight",
     '<input class="f" inputmode="decimal" data-in="prof" data-k="weight" value="' + fN(p.weight) + '">',
     "A starting weight for your records. You can skip this and log weight later under Stats.");
+  h += fieldReason("Goal weight (kg)", "goalWeight",
+    '<input class="f" inputmode="decimal" data-in="prof" data-k="goalWeight" value="' + fN(p.goalWeight) + '">',
+    "Used for the weekly snapshot at the top of this screen. You can skip this.");
   h += fieldReason("Waist (cm)", "waist",
     '<input class="f" inputmode="decimal" data-in="prof" data-k="waist" value="' + fN(p.waist) + '">',
     "A simple waist measurement you can track over time. You can skip this.");
@@ -670,6 +687,7 @@ function vProfile() {
     '<div class="reason">So Stats and, later, other sections can follow what you are aiming for. You can skip this.</div>';
   if (bmi) h += '<div class="muted" style="margin-top:10px">BMI from the height and weight you entered: <b>' + bmi + "</b>. This is only a rough figure from those two numbers.</div>";
   h += "</div>";
+  h += vMedication();
   if (hint) {
     h += '<div class="card"><div class="h3">Zone 2 hint</div><div>Based on ' + esc(hint.method) + ", a typical Zone 2 range is <b>" + hint.lo + "–" + hint.hi + " bpm</b> (estimated maximum " + hint.hrMax + " bpm). The talk test still decides Zone 2: you should be able to speak in full sentences.</div>" +
       '<button class="btn sm block" data-act="useZ2Hint" style="margin-top:8px">Use this range</button>' +
@@ -679,7 +697,7 @@ function vProfile() {
 }
 
 function vMe() {
-  return vProfile() + '<div class="h3 me-stats-h">Stats</div>' + vStats();
+  return (feat("weeklySnapshot") !== false ? weeklySnapshot() : "") + vProfile() + '<div class="h3 me-stats-h">Stats</div>' + vStats();
 }
 
 function vSettingsHome() {
@@ -692,8 +710,9 @@ function vSettingsHome() {
     '<button class="btn block left" data-act="logOut"><span class="grow">Log out of this profile</span><span>›</span></button>' +
     '<div class="muted">Switch keeps this profile ready if “Stay on this profile” is on. Log out always shows the profile list next time.</div></div>';
   h += '<div class="card"><button class="btn block left" data-act="setPage" data-v="details"><span class="grow">My Details</span><span>›</span></button>' +
-    '<button class="btn block left" data-act="setPage" data-v="security"><span class="grow">Security</span><span>›</span></button>' +
+    '<button class="btn block left" data-act="setPage" data-v="account"><span class="grow">Account</span><span>›</span></button>' +
     '<button class="btn block left" data-act="setPage" data-v="features"><span class="grow">Features</span><span>›</span></button></div>';
+  h += vMyLists();
   h += '<div class="card"><div class="h3">Backup &amp; iPhone ↔ iMac</div>' +
     '<div class="muted">No cloud account: data lives only on each device, for this profile. ' + (daysSince == null ? "<b>No backup yet.</b>" : "Last backup " + fmtD(s.lastBackup) + (daysSince ? " (" + daysSince + " days ago)" : " (today)") + ".") + "</div>" +
     '<button class="btn pri big block" data-act="exportJSON">⬆ Back up / send to iMac</button>' +
@@ -723,34 +742,26 @@ function vMyDetails() {
     '<label class="muted" style="display:block;margin-top:8px">Email<input class="f" type="email" data-in="prof" data-k="email" value="' + esc(p.email || "") + '" autocomplete="off"></label></div>';
 }
 
-function vSecurity() {
+function vAccount() {
   const p = db.profile || defaultProfile();
-  const hasPin = !!(p.pin && p.pin.hash);
-  const f = ui.secForm || (ui.secForm = {});
-  let h = '<div class="card"><div class="h3">Profile code</div>' +
-    "<div>To open this profile you enter " + (hasPin ? "the 6-digit code you chose." : "this profile’s date of birth.") + " A code you choose is stored only as a salted SHA-256 hash on this device. The digits themselves are never saved.</div>";
-  h += '<div class="muted" style="margin-top:8px">Current code: <b>' + (hasPin ? "A 6-digit PIN you chose" : "Date of birth (" + esc(fmtDob(p.dob) || "set on the profile") + ")") + "</b></div></div>";
-  h += '<div class="card"><div class="h3">Change code</div>' +
-    (hasPin
-      ? '<label class="muted">Current 6-digit code<input class="f" type="password" inputmode="numeric" maxlength="6" autocomplete="off" data-in="secForm" data-k="current" value="" placeholder="••••••"></label>'
-      : dobField("secForm", "current", "") + '<div class="muted" style="margin-top:6px">' + DOB_HINT + "</div>") +
-    '<label class="muted" style="display:block;margin-top:8px">New 6-digit PIN<input class="f" type="password" inputmode="numeric" maxlength="6" autocomplete="new-password" data-in="secForm" data-k="next" value="" placeholder="••••••"></label>' +
-    '<label class="muted" style="display:block;margin-top:8px">Confirm new PIN<input class="f" type="password" inputmode="numeric" maxlength="6" autocomplete="new-password" data-in="secForm" data-k="next2" value="" placeholder="••••••"></label>' +
-    '<button class="btn pri block" data-act="changeCode" style="margin-top:10px">Save new code</button></div>';
-  h += '<div class="card"><div class="h3">Reset code</div>' +
-    "<div>Sets this profile’s code back to its date of birth. This needs the device admin PIN (set when the first profile was created on this device), not the profile code.</div>" +
-    '<label class="muted" style="display:block;margin-top:8px">Device admin PIN<input class="f" type="password" inputmode="numeric" maxlength="6" autocomplete="off" data-in="secForm" data-k="admin" value="" placeholder="••••••"></label>' +
-    '<button class="btn block" data-act="resetCode" style="margin-top:10px">Reset code to date of birth</button></div>';
-  h += '<div class="card"><div class="h3">Device admin PIN</div>' +
-    "<div>Used only to reset a profile code on this device. Stored as a salted hash, never as the digits themselves.</div>" +
-    '<label class="muted" style="display:block;margin-top:8px">Current admin PIN<input class="f" type="password" inputmode="numeric" maxlength="6" autocomplete="off" data-in="secForm" data-k="adminCur" value="" placeholder="••••••"></label>' +
-    '<label class="muted" style="display:block;margin-top:8px">New 6-digit admin PIN<input class="f" type="password" inputmode="numeric" maxlength="6" autocomplete="new-password" data-in="secForm" data-k="adminNew" value="" placeholder="••••••"></label>' +
-    '<label class="muted" style="display:block;margin-top:8px">Confirm new admin PIN<input class="f" type="password" inputmode="numeric" maxlength="6" autocomplete="new-password" data-in="secForm" data-k="adminNew2" value="" placeholder="••••••"></label>' +
-    '<button class="btn block" data-act="changeAdmin" style="margin-top:10px">Save admin PIN</button></div>';
+  const hasPin = !!(p.pin && p.pin.hash), hasAdmin = !!(meta.adminPin && meta.adminPin.hash);
+  const pin = (k, label, auto) => '<label class="muted" style="display:block;margin-top:8px">' + label + '<input class="f pin-in" type="password" inputmode="numeric" maxlength="6" autocomplete="' + (auto || "off") + '" data-in="secForm" data-k="' + k + '" value="" placeholder="••••••"></label>';
+  let h = '<div class="card"><div class="h3">PIN</div>' +
+    "<div>" + (hasPin ? "This profile opens with the 6-digit PIN you chose." : "This profile opens with your date of birth as six digits (ddmmyy) until you choose a PIN.") + " A PIN is stored only as a salted SHA-256 hash on this device. The digits themselves are never saved.</div></div>";
+  h += '<div class="card"><div class="h3">Change PIN</div>' + pin("current", "Current PIN") + pin("next", "New 6-digit PIN", "new-password") + pin("next2", "Confirm new PIN", "new-password") +
+    '<button class="btn pri block" data-act="changeCode" style="margin-top:10px">Save new PIN</button></div>';
+  h += '<div class="card"><div class="h3">Reset PIN</div>' +
+    "<div>Sets this profile’s PIN back to its date of birth (ddmmyy). This needs the device admin PIN, not the profile PIN.</div>" +
+    (p.dob ? "" : '<div class="muted" style="margin-top:6px">Add a date of birth under Me › Profile first, so there is something to reset to.</div>') +
+    pin("admin", "Device admin PIN") + '<button class="btn block" data-act="resetCode" style="margin-top:10px">Reset PIN to date of birth</button></div>';
+  h += '<div class="card"><div class="h3">Admin PIN</div>' +
+    "<div>" + (hasAdmin ? "Used only to reset a profile PIN on this device. Stored as a salted hash." : "Not set yet. Choose one now: it is needed to reset a PIN on this device. Stored as a salted hash, never as the digits.") + "</div>" +
+    (hasAdmin ? pin("adminCur", "Current admin PIN") : "") + pin("adminNew", hasAdmin ? "New 6-digit admin PIN" : "6-digit admin PIN", "new-password") + pin("adminNew2", "Confirm admin PIN", "new-password") +
+    '<button class="btn block" data-act="changeAdmin" style="margin-top:10px">' + (hasAdmin ? "Save admin PIN" : "Set admin PIN") + "</button></div>";
   /* TODO(Phase 2): email-based self-reset needs a server. See README “Phase 2: cloud accounts”. Do not wire this to a mail sender. */
-  h += '<div class="card"><div class="h3">Reset by email</div><div class="muted">Not available yet. A reset email would need a server, and this build stays fully on your device. Use Reset code with the device admin PIN.</div>' +
+  h += '<div class="card"><div class="h3">Reset by email</div><div class="muted">Not available yet: it would need a server, and this build stays on your device.</div>' +
     '<button class="btn block" data-act="emailResetStub" disabled>Reset by email (not available)</button>' +
-    '<div class="muted" style="margin-top:6px">TODO (Phase 2): hook this up only after a cloud account layer exists. See the README.</div></div>';
+    '<div class="muted" style="margin-top:6px">TODO (Phase 2): only after a cloud account layer exists. See the README.</div></div>';
   return h;
 }
 
@@ -772,11 +783,650 @@ function vFeatures() {
 function vSettings() {
   const page = ui.setPage;
   if (page === "details") return vMyDetails();
-  if (page === "security") return vSecurity();
+  if (page === "account") return vAccount();
   if (page === "features") return vFeatures();
   return vSettingsHome();
 }
 
+
+/* =====================================================================
+   LIBRARIES (v1.2.0): Equipment, Workouts and Stretching
+   ---------------------------------------------------------------------
+   Each section has a master Library (everything) and a per-profile "My"
+   list picked from it with on/off switches, kept in db.my:
+     db.my.workouts[id]   routines        (db.templates + the starter routines)
+     db.my.equipment[id]  kit             (db.kit)
+     db.my.stretching[id] routines + moves (db.stretchRoutines, db.stretches)
+   Exercises, stretches and routines carry kit tags (needs: [equipment ids]).
+   "Only what I can do" (Features, on by default) hides anything that needs
+   kit that is not switched on in My Equipment. Bodyweight is always on.
+   ===================================================================== */
+const EQ_BODY = "eq-bodyweight";
+/* Small generic starter set. Add your own in the Equipment Library. */
+const EQ_SEED = [
+  [EQ_BODY, "Bodyweight", "Always available: exercises that need no kit."],
+  ["eq-dumbbells", "Dumbbells", ""], ["eq-barbell", "Barbell", "Includes EZ, trap and landmine bars."], ["eq-bench", "Bench", "Flat or adjustable."],
+  ["eq-cable", "Cable machine", ""], ["eq-kettlebell", "Kettlebell", ""], ["eq-band", "Resistance band", ""], ["eq-mat", "Mat", "Floor work."],
+  ["eq-rope", "Rope attachment", "For the cable machine."], ["eq-pullup", "Pull-up bar", "Also used for hangs, dips and inverted rows."],
+  ["eq-machine", "Weight machine", "Selectorised machines and Smith machine."], ["eq-cardio", "Cardio machine", "Cross-trainer, bike, rower, treadmill, SkiErg."]
+];
+function seedKit() { return EQ_SEED.map(([id, name, notes]) => ({ id, name, kind: "other", notes, exIds: [], custom: false })); }
+
+/* Works out which kit an exercise needs from its name (only used when the exercise has no tags yet). */
+function autoNeeds(ex) {
+  const n = String(ex.name || "").toLowerCase(), out = [];
+  const add = (id) => { if (!out.includes(id)) out.push(id); };
+  const is = (re) => re.test(n);
+  const machine = is(/\(machine\)|pec deck|leg press|hack squat|leg extension|lying leg curl|seated leg curl|hip abductor|hip adductor|calf raise|smith|t-bar|back extension/);
+  if (is(/slider/)) add("eq-mat");
+  else if (machine) add("eq-machine");
+  if (!machine) {
+    if (is(/barbell|ez bar|hex|trap-bar|landmine|pendlay|rack pull|hip thrust/)) add("eq-barbell");
+    if (is(/dumbbell|farmer/)) add("eq-dumbbells");
+    if (is(/kettlebell/)) add("eq-kettlebell");
+    if (is(/cable|pushdown|face pull|pulldown|pallof|crossover/)) add("eq-cable");
+    if ((is(/rope|face pull/) && !is(/skipping/)) || is(/overhead triceps extension/)) add("eq-rope");
+    if (is(/bench press|incline|decline|chest fly|chest-supported|preacher|concentration|y-t-w|hip thrust|thoracic extension|bulgarian|skull|\(bench\)/)) add("eq-bench");
+    if (is(/pull up|chin up|dead hang|hanging|chest dip|inverted row|trx/)) add("eq-pullup");
+    if (is(/band|pull-apart/)) add("eq-band");
+    if (is(/^(crunch|sit up|plank|side plank|russian twist|ab wheel)/)) add("eq-mat");
+  }
+  if (is(/treadmill|cycling|rowing machine|elliptical|stair climber|assault bike|skierg|cross-trainer/)) add("eq-cardio");
+  return out;
+}
+/* Tag any exercise that has no kit tags yet (idempotent). Old kit-item links are folded in once. */
+function tagExercises(j) {
+  (j.exercises || []).forEach((e) => { if (!Array.isArray(e.needs)) e.needs = e.custom && !e.starter && !/^p-/.test(e.id) ? [] : autoNeeds(e); });
+}
+
+/* ---------------- starter stretches (original wording) ---------------- */
+const STRETCH_AREAS = ["Neck", "Shoulders", "Chest", "Back", "Hips", "Legs", "Full body"];
+/* [slug, name, area, seconds, each side?, kit, how-to] */
+const STRETCH_SEED = [
+  ["chin-tuck-wall", "Chin tuck (wall)", "Neck", 60, false, [], "Stand with your back and head against a wall. Draw your chin straight back with your eyes level. Hold for 3 seconds, release, repeat."],
+  ["neck-press-four-ways", "Neck press (four ways)", "Neck", 60, false, [], "Rest a hand on your forehead and press lightly for 5 seconds. Repeat with the hand behind your head, then at each side. Light effort only."],
+  ["neck-side-tilt", "Neck side tilt", "Neck", 25, true, [], "Sit tall. Lower one ear towards the same shoulder until the other side of the neck feels a gentle stretch. Keep the far shoulder down."],
+  ["neck-turn", "Neck turn", "Neck", 20, true, [], "Slowly turn your head to look over one shoulder. Stop where it feels comfortable, hold, then come back to the middle."],
+  ["wall-slide", "Wall slide", "Shoulders", 75, false, [], "Stand with your back, head and arms against a wall, elbows bent. Slide your arms up and down while keeping contact. Stay in a pain-free range."],
+  ["band-pull-apart", "Band pull-apart", "Shoulders", 75, false, ["eq-band"], "Hold a light band at chest height with straight arms. Pull it apart by squeezing your shoulder blades together, shoulders down, then return slowly."],
+  ["cross-body-shoulder", "Cross-body shoulder stretch", "Shoulders", 30, true, [], "Bring one arm across your chest and hold it with the other. Keep both shoulders level and breathe slowly."],
+  ["overhead-triceps", "Overhead triceps stretch", "Shoulders", 20, true, [], "Reach one hand down your back with the elbow pointing up. Ease the elbow back gently with the other hand."],
+  ["wrist-flexor", "Wrist flexor stretch", "Shoulders", 20, true, [], "Hold one arm out, palm up. Use the other hand to draw the fingers back gently until you feel the forearm stretch."],
+  ["doorway-chest", "Doorway chest stretch", "Chest", 40, false, [], "Rest your forearms on a door frame with elbows at about shoulder height. Step through a little until the chest feels open."],
+  ["open-book", "Open book", "Chest", 30, true, ["eq-mat"], "Lie on your side with knees bent and arms together in front. Open the top arm across to the other side, following it with your eyes."],
+  ["thoracic-extension-bench", "Thoracic extension (bench)", "Back", 90, false, ["eq-bench"], "Kneel at the end of a bench with your elbows on it. Let your chest sink towards the floor and breathe slowly, hands supporting your head. Try three positions, five breaths each."],
+  ["cat-camel", "Cat-camel", "Back", 45, false, ["eq-mat"], "On hands and knees, round your back, then let it dip. Move slowly with your breathing."],
+  ["childs-pose", "Child's pose", "Back", 60, false, ["eq-mat"], "Sit back onto your heels with your arms stretched ahead and your forehead down. Breathe into your back."],
+  ["thread-the-needle", "Thread the needle", "Back", 30, true, ["eq-mat"], "From hands and knees, slide one arm under your body along the floor, turning your chest. Return and repeat on the same side."],
+  ["knee-rock", "Lying knee rock", "Back", 45, false, ["eq-mat"], "On your back, hug both knees in and rock them gently from side to side."],
+  ["lying-spinal-twist", "Lying spinal twist", "Back", 40, true, ["eq-mat"], "On your back, let both bent knees fall to one side while your shoulders stay flat on the floor."],
+  ["seated-twist", "Seated twist", "Back", 30, true, [], "Sit tall and turn your upper body to one side, using the chair back or your knee for gentle help."],
+  ["standing-side-bend", "Standing side bend", "Back", 20, true, [], "Reach one arm overhead and lean away, keeping both feet planted and your hips level."],
+  ["kneeling-hip-flexor", "Kneeling hip-flexor stretch", "Hips", 40, true, ["eq-mat"], "Kneel on one knee, tuck your pelvis under and shift forward until the front of the hip lengthens."],
+  ["figure-4", "Figure-4 stretch", "Hips", 45, true, ["eq-mat"], "On your back, rest one ankle across the opposite knee, then draw both legs towards you."],
+  ["happy-baby", "Happy baby", "Hips", 45, false, ["eq-mat"], "On your back, hold the outsides of your feet with your knees wide and let your hips relax."],
+  ["supine-hamstring", "Supine hamstring stretch", "Legs", 40, true, ["eq-mat"], "On your back, lift one leg and hold behind the thigh or with a towel. Straighten it as far as is comfortable."],
+  ["standing-quad", "Standing quad stretch", "Legs", 30, true, [], "Hold one ankle behind you with your knees together and stand tall. Use a wall for balance."],
+  ["calf-wall", "Calf wall stretch", "Legs", 40, true, [], "Hands on a wall, one foot back with the heel down and the leg straight. Lean in until the calf stretches."],
+  ["forward-fold", "Standing forward fold", "Legs", 30, false, [], "Hinge from your hips with soft knees and let your upper body hang. Do not force it."],
+  ["overhead-reach", "Overhead reach", "Full body", 20, false, [], "Stand tall, interlace your fingers and reach up as you breathe in. Lower slowly as you breathe out."],
+  ["belly-breathing", "Belly breathing (lying)", "Full body", 90, false, ["eq-mat"], "Lie on your back with a hand on your belly. Breathe slowly so the hand rises and falls, with a longer breath out than in."]
+];
+/* [slug, name, notes, [[move slug, seconds override or 0]...]] */
+const STRETCH_ROUTINE_SEED = [
+  ["posture-primer", "Posture primer (6 min)", "Straight after Zone 2 on lifting days, or any time you have six minutes.",
+    [["chin-tuck-wall", 60], ["neck-press-four-ways", 60], ["wall-slide", 75], ["band-pull-apart", 75], ["thoracic-extension-bench", 90]]],
+  ["after-zone-2", "After Zone 2", "Easy holds for the legs and hips once the heart rate is down.",
+    [["calf-wall", 0], ["kneeling-hip-flexor", 0], ["supine-hamstring", 0], ["figure-4", 0], ["standing-quad", 0], ["forward-fold", 0]]],
+  ["desk-break", "Desk break", "Five minutes between jobs. No kit, no floor.",
+    [["neck-side-tilt", 0], ["seated-twist", 0], ["doorway-chest", 0], ["wrist-flexor", 0], ["overhead-reach", 0]]],
+  ["wind-down", "Wind-down", "Slow floor work before bed.",
+    [["childs-pose", 0], ["knee-rock", 0], ["lying-spinal-twist", 0], ["happy-baby", 0], ["belly-breathing", 0]]]
+];
+const stId = (slugName) => "st-" + slugName;
+const srId = (slugName) => "sr-" + slugName;
+function seedStretches() { return STRETCH_SEED.map(([s, name, area, secs, each, needs, cue]) => ({ id: stId(s), name, area, secs, each: !!each, needs: needs.slice(), cue, custom: false })); }
+function seedStretchRoutines() {
+  return STRETCH_ROUTINE_SEED.map(([s, name, notes, items]) => ({ id: srId(s), name, notes, custom: false, items: items.map(([m, secs]) => ({ st: stId(m), secs: secs || null })) }));
+}
+/* No-kit desk routine plus the posture primer are on for everyone to start with. */
+function defaultMyStretching() { const o = {}; o[srId("posture-primer")] = true; o[srId("desk-break")] = true; return o; }
+const SEED_ID = /^(st|sr|eq)-/;
+const STARTER_RT = /^prog-/;
+
+/* Fill in anything a loaded/imported profile is missing for the libraries. Old profiles keep everything they had. */
+function libMigrate(j, legacy) {
+  const oldKit = Array.isArray(j.kit) ? j.kit.slice() : [];
+  const haveK = new Set(oldKit.map((k) => k.id));
+  j.kit = oldKit;
+  /* a kit item you already have under the same name (e.g. "Mat") is kept instead of adding a duplicate starter */
+  const alias = {}, nm = (s) => String(s || "").trim().toLowerCase();
+  seedKit().forEach((k) => {
+    if (haveK.has(k.id)) return;
+    const twin = oldKit.find((o) => !SEED_ID.test(o.id) && nm(o.name) === nm(k.name));
+    if (twin) alias[k.id] = twin.id; else j.kit.push(k);
+  });
+  j.kit.forEach((k) => { if (k.custom === undefined) k.custom = !SEED_ID.test(k.id); if (!Array.isArray(k.exIds)) k.exIds = []; });
+  if (!Array.isArray(j.stretches)) j.stretches = [];
+  if (!Array.isArray(j.stretchRoutines)) j.stretchRoutines = [];
+  if (!Array.isArray(j.stretchLog)) j.stretchLog = [];
+  if (!Array.isArray(j.breathLog)) j.breathLog = [];
+  const haveS = new Set(j.stretches.map((x) => x.id)); seedStretches().forEach((x) => { if (!haveS.has(x.id)) j.stretches.push(x); });
+  const haveR = new Set(j.stretchRoutines.map((x) => x.id)); seedStretchRoutines().forEach((x) => { if (!haveR.has(x.id)) j.stretchRoutines.push(x); });
+  if (!j.my || typeof j.my !== "object") j.my = {};
+  ["workouts", "equipment", "stretching"].forEach((k) => { if (!j.my[k] || typeof j.my[k] !== "object") j.my[k] = {}; });
+  progExercisesInto(j);
+  const before = new Set((j.exercises || []).filter((e) => Array.isArray(e.needs)).map((e) => e.id));
+  tagExercises(j);
+  if (Object.keys(alias).length) {
+    const fix = (arr) => Array.from(new Set((arr || []).map((n) => alias[n] || n)));
+    j.exercises.forEach((e) => { if (Array.isArray(e.needs)) e.needs = fix(e.needs); });
+    j.stretches.forEach((s) => { if (Array.isArray(s.needs)) s.needs = fix(s.needs); });
+  }
+  if (legacy) {
+    /* A profile from v1.1.x: keep every routine visible and fold the old kit links into the new tags. */
+    oldKit.filter((k) => !SEED_ID.test(k.id)).forEach((k) => {
+      (k.exIds || []).forEach((id) => {
+        const e = j.exercises.find((x) => x.id === id); if (!e || before.has(e.id)) return;
+        if (!e.needs.includes(k.id)) e.needs.push(k.id);
+        const gen = /rope/i.test(k.name) ? "eq-rope" : /\bmat\b/i.test(k.name) ? "eq-mat" : null;
+        if (gen) e.needs = e.needs.filter((n) => n !== gen);
+      });
+    });
+    j.templates.forEach((t) => { j.my.workouts[t.id] = t.id !== "prog-primer"; });
+    oldKit.forEach((k) => { j.my.equipment[k.id] = true; });
+    /* kit you have already used in workouts or routines stays switched on, so nothing disappears after the update */
+    const used = new Set();
+    const note = (id) => { const e = j.exercises.find((x) => x.id === id); if (e) (e.needs || []).forEach((n) => used.add(n)); };
+    j.workouts.forEach((w) => (w.exercises || []).forEach((we) => note(we.exId)));
+    j.templates.forEach((t) => (t.exercises || []).forEach((we) => note(we.exId)));
+    used.forEach((id) => { if (j.my.equipment[id] === undefined) j.my.equipment[id] = true; });
+    j.my.stretching = Object.assign(defaultMyStretching(), j.my.stretching);
+  } else if (!Object.keys(j.my.stretching).length) {
+    j.my.stretching = defaultMyStretching();
+  }
+}
+
+/* ---------------- My lists: switches, kit rules, filters ---------------- */
+function myOn(kind, id) {
+  const m = (db.my && db.my[kind]) || {};
+  if (m[id] !== undefined) return !!m[id];
+  if (kind === "equipment") return id === EQ_BODY;
+  if (kind === "workouts") return !STARTER_RT.test(String(id));
+  return !SEED_ID.test(String(id));
+}
+const onlyKit = () => feat("onlyMyKit") !== false;
+const eqAvail = (id) => id === EQ_BODY || myOn("equipment", id);
+const canDo = (needs) => (needs || []).every(eqAvail);
+const eqById = (id) => (db.kit || []).find((k) => k.id === id);
+const eqName = (id) => (eqById(id) || { name: id }).name;
+const missingKit = (needs) => (needs || []).filter((id) => !eqAvail(id) && eqById(id));
+const needsEq = (needs, eq) => !eq || (eq === EQ_BODY ? !(needs || []).length : (needs || []).includes(eq));
+function kitBadges(needs, onlyMissing) {
+  const list = onlyMissing ? missingKit(needs) : (needs || []).filter((id) => eqById(id));
+  return list.map((id) => '<span class="kit-tag' + (eqAvail(id) ? "" : " miss") + '">' + esc(eqName(id)) + "</span>").join("");
+}
+function routineNeeds(tp) {
+  const s = new Set();
+  (tp.exercises || []).forEach((we) => { (exOf(we.exId).needs || []).forEach((n) => s.add(n)); });
+  return Array.from(s);
+}
+function routineParts(tp) { return Array.from(new Set((tp.exercises || []).map((we) => exOf(we.exId).part).filter(Boolean))); }
+function keepScroll(fn) { const y = window.scrollY; fn(); window.scrollTo(0, y); }
+const fState = {};
+function F(scope) { return fState[scope] || (fState[scope] = { q: "", part: "All", eq: "" }); }
+function segBar(key, items, cur) {
+  return '<div class="seg">' + items.map(([v, l]) => '<button class="' + (cur === v ? "on" : "") + '" data-act="seg" data-k="' + key + '" data-v="' + v + '">' + l + "</button>").join("") + "</div>";
+}
+function eqSelect(scope, cur) {
+  return '<select class="f fsel" data-in="fEq" data-s="' + scope + '" aria-label="Equipment filter"><option value="">Any equipment</option>' +
+    (db.kit || []).slice().sort((a, b) => a.name.localeCompare(b.name)).map((k) => '<option value="' + k.id + '"' + (cur === k.id ? " selected" : "") + ">" + esc(k.name) + "</option>").join("") + "</select>";
+}
+const onlyChip = () => '<button class="chip' + (onlyKit() ? " on" : "") + '" data-act="featToggle" data-k="onlyMyKit">Only what I can do</button>';
+/* Search + body-part/area chips + equipment filter + the "only what I can do" switch. */
+function filtBar(scope, parts, o) {
+  o = o || {}; const f = F(scope);
+  let h = '<div class="fbar"><input class="f" type="search" data-in="fq" data-s="' + scope + '" placeholder="Search" value="' + esc(f.q) + '">';
+  if (parts) h += '<div class="chips">' + ["All"].concat(parts).map((p) => '<button class="chip' + (f.part === p ? " on" : "") + '" data-act="fPart" data-s="' + scope + '" data-v="' + p + '">' + p + "</button>").join("") + "</div>";
+  if (!o.noKit) h += '<div class="row">' + eqSelect(scope, f.eq) + onlyChip() + "</div>";
+  return h + "</div>";
+}
+
+/* ---------------- Equipment ---------------- */
+function kitUseCount(id) { return db.exercises.filter((e) => (e.needs || []).includes(id)).length + (db.stretches || []).filter((e) => (e.needs || []).includes(id)).length; }
+function eqRows(scope) {
+  const q = F("eq").q.trim().toLowerCase();
+  const list = (db.kit || []).filter((k) => (!q || k.name.toLowerCase().includes(q)) && (scope === "lib" || eqAvail(k.id)))
+    .sort((a, b) => (a.id === EQ_BODY ? -1 : b.id === EQ_BODY ? 1 : a.name.localeCompare(b.name)));
+  if (!list.length) return '<div class="empty">' + (scope === "my" ? "Nothing here yet. Open the Equipment Library and switch on the kit you have." : "No match.") + "</div>";
+  return list.map((k) => {
+    const n = kitUseCount(k.id), on = eqAvail(k.id);
+    return '<div class="list-item lrow"><span class="grow"><b>' + esc(k.name) + '</b><br><span class="muted">' + (n ? n + " exercise" + (n === 1 ? "" : "s") + " and stretches use it" : "Not used yet") + (k.notes ? " · " + esc(k.notes) : "") + "</span></span>" +
+      (k.id === EQ_BODY ? '<span class="tag">Always on</span>' : '<button class="btn sm" data-act="kitEdit" data-id="' + k.id + '">Edit</button><button class="swbtn" data-act="myToggle" data-k="equipment" data-id="' + k.id + '" aria-label="Show ' + esc(k.name) + ' in My Equipment" aria-pressed="' + on + '">' + sw(on) + "</button>") + "</div>";
+  }).join("");
+}
+function vEquipment() {
+  const seg = ui.eqSeg || "my";
+  let h = segBar("eqSeg", [["my", "My Equipment"], ["lib", "Equipment Library"]], seg);
+  if (ui.kitEdit) h += sKitEdit();
+  else h += '<div class="row" style="margin-bottom:8px"><input class="f grow" type="search" data-in="fq" data-s="eq" placeholder="Search equipment" value="' + esc(F("eq").q) + '"><button class="btn" data-act="kitNew">+ Add</button></div>';
+  h += '<div class="card" style="padding:0" id="fl-eq">' + eqRows(seg) + "</div>";
+  h += '<div class="muted" style="margin:8px 4px">' + (seg === "my" ? "My Equipment is what you have or use. “Only what I can do” hides exercises, routines and stretches that need anything not switched on here." : "The Library holds every item. Switch an item on to show it in My Equipment. You can add your own kit with + Add.") + "</div>";
+  return h;
+}
+
+/* ---------------- Workout libraries ---------------- */
+function materialiseStarter(id) {
+  ensureProgExercises();
+  const tp = programmeRoutines().find((t) => t.id === id);
+  if (tp && !db.templates.some((t) => t.id === id)) update((d) => { d.templates.push(tp); });
+}
+function libRoutines() {
+  const have = new Set(db.templates.map((t) => t.id));
+  return db.templates.concat(programmeRoutines().filter((t) => !have.has(t.id)).map((t) => Object.assign(t, { _virtual: true })));
+}
+function routineMatches(tp, f) {
+  const q = f.q.trim().toLowerCase();
+  if (q && !(tp.name.toLowerCase().includes(q) || (tp.exercises || []).some((we) => exOf(we.exId).name.toLowerCase().includes(q)))) return false;
+  if (f.part !== "All" && !routineParts(tp).includes(f.part)) return false;
+  if (f.eq && !(f.eq === EQ_BODY ? !routineNeeds(tp).length : routineNeeds(tp).includes(f.eq))) return false;
+  return true;
+}
+function routineCard(tp, mode) {
+  const needs = routineNeeds(tp), miss = missingKit(needs), on = myOn("workouts", tp.id), exs = tp.exercises || [];
+  let h = '<div class="card"><div class="row"><div class="grow"><div class="h3" style="margin:0">' + esc(tp.name) + (tp._virtual || STARTER_RT.test(tp.id) ? ' <span class="tag">Starter</span>' : "") + '</div>' +
+    '<div class="muted">' + exs.length + " exercises · " + routineParts(tp).join(", ") + "</div></div>" +
+    (mode === "lib" ? '<button class="swbtn" data-act="myToggle" data-k="workouts" data-id="' + tp.id + '" aria-label="Show ' + esc(tp.name) + ' in My Workouts" aria-pressed="' + on + '">' + sw(on) + "</button>" : "") + "</div>";
+  if (miss.length) h += '<div class="row" style="margin-top:6px"><span class="muted">Needs:</span>' + kitBadges(miss, true) + "</div>";
+  if (tp.notes) h += '<div class="muted" style="margin-top:4px">' + esc(tp.notes) + "</div>";
+  h += '<details style="margin:6px 0"><summary class="muted">Exercises</summary>' + exs.map((we) => { const ex = exOf(we.exId); const work = we.sets.filter((s) => s.type !== "W"), wu = we.sets.length - work.length; const fs = work[0] || we.sets[0]; const g = we.lo ? we.lo + "–" + we.hi + " reps" : fs ? tgtTxt(fs, ex.type) : ""; return '<div class="muted" style="margin-top:3px">' + (wu ? wu + "W + " : "") + work.length + " × " + esc(ex.name) + (g ? " · " + esc(g) : "") + "</div>"; }).join("") + "</details>";
+  if (mode === "my") {
+    h += '<div class="row"><button class="btn pri grow" data-act="startTpl" data-id="' + tp.id + '">▶ Start</button><button class="btn sm" data-act="editTpl" data-id="' + tp.id + '">Edit</button><button class="btn sm" data-act="dupTpl" data-id="' + tp.id + '">Copy</button>' +
+      '<button class="btn sm" data-act="myToggle" data-k="workouts" data-id="' + tp.id + '">Hide</button></div>';
+  } else if (!tp._virtual) {
+    h += '<div class="row"><button class="btn sm grow" data-act="editTpl" data-id="' + tp.id + '">Edit</button><button class="btn sm grow" data-act="dupTpl" data-id="' + tp.id + '">Copy</button>' +
+      '<button class="btn sm' + (armed("deltpl" + tp.id) ? " armed" : "") + '" data-act="delTpl" data-id="' + tp.id + '">' + (armed("deltpl" + tp.id) ? "Delete?" : "🗑") + "</button></div>";
+  }
+  return h + "</div>";
+}
+function myRoutineList() {
+  const f = F("wm"), all = libRoutines().filter((t) => myOn("workouts", t.id) && !t._virtual);
+  const shown = all.filter((t) => routineMatches(t, f) && (!onlyKit() || canDo(routineNeeds(t))));
+  const hidden = all.filter((t) => routineMatches(t, f)).length - shown.length;
+  let h = "";
+  if (!all.length) return '<div class="card empty">Nothing in My Workouts yet.<br>Open the Workout Library and switch on the routines you use, or build your own.</div>';
+  folderOrder(shown).forEach(([fo, list]) => { if (list.length) { h += sectionLabel("📁 " + esc(fo || "No folder")); list.forEach((tp) => { h += routineCard(tp, "my"); }); } });
+  if (!shown.length) h += '<div class="card empty">No match.</div>';
+  if (hidden > 0) h += '<div class="muted" style="margin:8px 4px">' + hidden + " routine" + (hidden === 1 ? " is" : "s are") + " hidden because " + (hidden === 1 ? "it needs" : "they need") + " kit that is not switched on in My Equipment. Switch off “Only what I can do” to see " + (hidden === 1 ? "it" : "them") + ".</div>";
+  return h;
+}
+function folderOrder(list) {
+  const m = new Map(); list.forEach((t) => { const k = t.folder || ""; if (!m.has(k)) m.set(k, []); m.get(k).push(t); });
+  return Array.from(m.entries()).sort((a, b) => (a[0] === "" ? 1 : b[0] === "" ? -1 : a[0].localeCompare(b[0])));
+}
+function libRoutineList() {
+  const f = F("wl"), list = libRoutines().filter((t) => routineMatches(t, f));
+  let h = "";
+  folderOrder(list).forEach(([fo, l]) => { h += sectionLabel("📁 " + esc(fo || "No folder")); l.forEach((tp) => { h += routineCard(tp, "lib"); }); });
+  return h || '<div class="card empty">No match.</div>';
+}
+function vRoutines() {
+  const seg = ui.rtSeg || "my";
+  let h = segBar("rtSeg", [["my", "My Workouts"], ["lib", "Workout Library"]], seg);
+  h += '<div class="row" style="margin-bottom:10px"><button class="btn pri big grow" data-act="newRoutine">+ New routine</button></div>';
+  h += filtBar(seg === "my" ? "wm" : "wl", PARTS.filter((p) => p !== "Other"));
+  h += '<div id="fl-' + (seg === "my" ? "wm" : "wl") + '">' + (seg === "my" ? myRoutineList() : libRoutineList()) + "</div>";
+  if (seg === "lib") h += '<button class="btn block" data-act="loadProg">↻ Reset starter routines to the plan</button><div class="muted" style="margin-top:6px">The starter routines (Push, Legs, Zone 2 + stability, Pull, SkiErg 4×4, Shoulders + Arms, Long Zone 2 and MOT Full Body 1–3) are in the Library, switched off. Switch one on to use it. Resetting restores their sets, rep ranges, rest and cues; your own routines are untouched. The posture primer now lives under Stretch.</div>';
+  else h += '<div class="muted" style="margin:8px 4px">My Workouts shows only the routines you switch on in the Workout Library.</div>';
+  return h;
+}
+
+/* ---------------- Exercise lists with kit filter ---------------- */
+function exList(q, part, eq, noKit) {
+  const ql = q.trim().toLowerCase(), only = onlyKit() && !noKit;
+  return db.exercises.filter((e) => (part === "All" || e.part === part) && (!ql || e.name.toLowerCase().includes(ql)) && needsEq(e.needs, eq) && (!only || canDo(e.needs))).sort((a, b) => a.name.localeCompare(b.name));
+}
+function exHidden(q, part, eq) { return exList(q, part, eq, true).length - exList(q, part, eq, false).length; }
+function exRows(list, cnt, hidden) {
+  let h = !list.length ? '<div class="empty">No match. Tap “+ New” to add it.</div>' : list.map((e) => '<button class="list-item" data-act="exDetail" data-id="' + e.id + '"><span class="grow"><b>' + esc(e.name) + '</b><br><span class="muted">' + e.part + (e.custom ? " · custom" : "") + (e.type !== "weight" ? " · " + TYPES[e.type] : "") + "</span>" + ((e.needs || []).length ? '<span class="kit-row">' + kitBadges(e.needs) + "</span>" : "") + "</span>" + (cnt[e.id] ? '<span class="tag">' + cnt[e.id] + "×</span>" : "") + "</button>").join("");
+  if (hidden > 0) h += '<div class="muted" style="padding:10px 12px">' + hidden + " more need kit that is not switched on in My Equipment.</div>";
+  return h;
+}
+function vExercises() {
+  const f = ui; // exQ / exPart kept in ui; equipment in F("ex")
+  let h = '<div class="row" style="margin-bottom:8px"><input class="f grow" type="search" data-in="exQ" placeholder="Search exercises" value="' + esc(ui.exQ) + '"><button class="btn" data-act="newExOpen">+ New</button></div>' +
+    '<div class="chips" style="margin-bottom:8px">' + ["All"].concat(PARTS).map((p) => '<button class="chip' + (ui.exPart === p ? " on" : "") + '" data-act="exPart" data-v="' + p + '">' + p + "</button>").join("") + "</div>" +
+    '<div class="row" style="margin-bottom:10px">' + eqSelect("ex", F("ex").eq) + onlyChip() + "</div>";
+  if (ui.newEx) h += newExForm(ui.newEx, "tab");
+  return h + '<div class="card" style="padding:0" id="exListBox">' + exRows(exList(ui.exQ, ui.exPart, F("ex").eq), useCounts(), exHidden(ui.exQ, ui.exPart, F("ex").eq)) + "</div>";
+}
+function exNeedsEditor(ex) {
+  return '<div class="card"><div class="h3">Kit needed</div><div class="muted" style="margin-bottom:6px">Tap to mark what this exercise needs. Nothing selected means bodyweight.</div><div class="chips">' +
+    (db.kit || []).filter((k) => k.id !== EQ_BODY).sort((a, b) => a.name.localeCompare(b.name)).map((k) => '<button class="chip' + ((ex.needs || []).includes(k.id) ? " on" : "") + '" data-act="exNeed" data-id="' + k.id + '">' + esc(k.name) + "</button>").join("") + "</div></div>";
+}
+
+/* ---------------- Stretch ---------------- */
+const stOf = (id) => (db.stretches || []).find((s) => s.id === id) || { id, name: "(removed move)", area: "Full body", secs: 30, each: false, needs: [], cue: "" };
+function stSecs(it) { const m = stOf(it.st); const s = it.secs || m.secs; return s * (m.each ? 2 : 1); }
+const srSecs = (r) => r.items.reduce((a, it) => a + stSecs(it), 0);
+const srNeeds = (r) => Array.from(new Set(r.items.flatMap((it) => stOf(it.st).needs || [])));
+const srAreas = (r) => Array.from(new Set(r.items.map((it) => stOf(it.st).area)));
+const fmtMin = (s) => (s < 90 ? s + " s" : Math.round(s / 60) + " min");
+function srSteps(r) {
+  const steps = [];
+  r.items.forEach((it) => { const m = stOf(it.st), s = it.secs || m.secs;
+    if (m.each) { steps.push({ name: m.name, side: "Left side", secs: s, cue: m.cue }); steps.push({ name: m.name, side: "Right side", secs: s, cue: m.cue }); }
+    else steps.push({ name: m.name, side: "", secs: s, cue: m.cue }); });
+  return steps;
+}
+function stMoveMatches(m, f) {
+  const q = f.q.trim().toLowerCase();
+  return (!q || m.name.toLowerCase().includes(q)) && (f.part === "All" || m.area === f.part) && needsEq(m.needs, f.eq);
+}
+function stRoutineMatches(r, f) {
+  const q = f.q.trim().toLowerCase();
+  return (!q || r.name.toLowerCase().includes(q) || r.items.some((it) => stOf(it.st).name.toLowerCase().includes(q))) && (f.part === "All" || srAreas(r).includes(f.part)) && (!f.eq || (f.eq === EQ_BODY ? !srNeeds(r).length : srNeeds(r).includes(f.eq)));
+}
+function stRoutineCard(r, mode) {
+  const on = myOn("stretching", r.id), miss = missingKit(srNeeds(r));
+  let h = '<div class="card"><div class="row"><div class="grow"><div class="h3" style="margin:0">' + esc(r.name) + (r.custom === false ? ' <span class="tag">Starter</span>' : "") + '</div><div class="muted">' + r.items.length + " moves · about " + fmtMin(srSecs(r)) + " · " + srAreas(r).join(", ") + "</div></div>" +
+    (mode === "lib" ? '<button class="swbtn" data-act="myToggle" data-k="stretching" data-id="' + r.id + '" aria-label="Show ' + esc(r.name) + ' in My Stretching" aria-pressed="' + on + '">' + sw(on) + "</button>" : "") + "</div>";
+  if (miss.length) h += '<div class="row" style="margin-top:6px"><span class="muted">Needs:</span>' + kitBadges(miss, true) + "</div>";
+  if (r.notes) h += '<div class="muted" style="margin-top:4px">' + esc(r.notes) + "</div>";
+  h += '<details style="margin:6px 0"><summary class="muted">Moves</summary>' + r.items.map((it) => { const m = stOf(it.st); return '<div class="muted" style="margin-top:3px">' + esc(m.name) + " · " + (it.secs || m.secs) + " s" + (m.each ? " each side" : "") + "</div>"; }).join("") + "</details>";
+  h += '<div class="row">' + (mode === "my" ? '<button class="btn pri grow" data-act="srStart" data-id="' + r.id + '">▶ Start</button>' : "") +
+    (r.custom !== false ? '<button class="btn sm" data-act="srEdit" data-id="' + r.id + '">Edit</button>' : "") + (mode === "my" ? '<button class="btn sm" data-act="myToggle" data-k="stretching" data-id="' + r.id + '">Hide</button>' : "") +
+    (mode === "lib" && r.custom === false ? '<button class="btn sm grow" data-act="srCopy" data-id="' + r.id + '">Copy to edit</button>' : "") +
+    (mode === "lib" && r.custom !== false ? '<button class="btn sm' + (armed("delsr" + r.id) ? " armed" : "") + '" data-act="srDel" data-id="' + r.id + '">' + (armed("delsr" + r.id) ? "Delete?" : "🗑") + "</button>" : "") + "</div></div>";
+  return h;
+}
+function stMoveRow(m, mode) {
+  const on = myOn("stretching", m.id);
+  return '<div class="list-item lrow"><button class="grow rowbtn" data-act="stDetail" data-id="' + m.id + '"><b>' + esc(m.name) + '</b><br><span class="muted">' + m.area + " · " + m.secs + " s" + (m.each ? " each side" : "") + (m.custom ? " · custom" : "") + "</span>" + ((m.needs || []).length ? '<span class="kit-row">' + kitBadges(m.needs) + "</span>" : "") + "</button>" +
+    (mode === "lib" ? '<button class="swbtn" data-act="myToggle" data-k="stretching" data-id="' + m.id + '" aria-label="Show ' + esc(m.name) + ' in My Stretching" aria-pressed="' + on + '">' + sw(on) + "</button>" : "") + "</div>";
+}
+function stMyList() {
+  const f = F("sm"), rs = db.stretchRoutines.filter((r) => myOn("stretching", r.id)), ms = db.stretches.filter((m) => myOn("stretching", m.id));
+  const rShow = rs.filter((r) => stRoutineMatches(r, f) && (!onlyKit() || canDo(srNeeds(r))));
+  const mShow = ms.filter((m) => stMoveMatches(m, f) && (!onlyKit() || canDo(m.needs)));
+  const hid = rs.filter((r) => stRoutineMatches(r, f)).length - rShow.length + ms.filter((m) => stMoveMatches(m, f)).length - mShow.length;
+  let h = sectionLabel("Routines");
+  h += rShow.length ? rShow.map((r) => stRoutineCard(r, "my")).join("") : '<div class="card empty">' + (rs.length ? "No match." : "No routines switched on. Open the Stretching Library to add some.") + "</div>";
+  h += sectionLabel("Moves");
+  h += mShow.length ? '<div class="card" style="padding:0">' + mShow.map((m) => stMoveRow(m, "my")).join("") + "</div>" : '<div class="card empty">' + (ms.length ? "No match." : "No single moves switched on. Open the Stretching Library to add some.") + "</div>";
+  if (hid > 0) h += '<div class="muted" style="margin:8px 4px">' + hid + " item" + (hid === 1 ? " needs" : "s need") + " kit that is not switched on in My Equipment.</div>";
+  return h;
+}
+function stLibList() {
+  const f = F("sl"), kind = ui.slKind || "routines";
+  if (kind === "routines") { const l = db.stretchRoutines.filter((r) => stRoutineMatches(r, f)); return l.length ? l.map((r) => stRoutineCard(r, "lib")).join("") : '<div class="card empty">No match.</div>'; }
+  const l = db.stretches.filter((m) => stMoveMatches(m, f)).sort((a, b) => a.area === b.area ? a.name.localeCompare(b.name) : STRETCH_AREAS.indexOf(a.area) - STRETCH_AREAS.indexOf(b.area));
+  return l.length ? '<div class="card" style="padding:0">' + l.map((m) => stMoveRow(m, "lib")).join("") + "</div>" : '<div class="card empty">No match.</div>';
+}
+function stWeek() {
+  const s = monday(Date.now()), l = (db.stretchLog || []).filter((x) => x.t >= s);
+  return l.length + " session" + (l.length === 1 ? "" : "s") + " this week · " + Math.round(l.reduce((a, x) => a + (x.secs || 0), 0) / 60) + " min";
+}
+function vStretch() {
+  const seg = ui.stSeg || "my";
+  let h = segBar("stSeg", [["my", "My Stretching"], ["lib", "Stretching Library"]], seg);
+  if (ui.newSt) h += newStForm(ui.newSt);
+  if (seg === "my") {
+    h += '<div class="muted" style="margin:0 4px 8px">' + stWeek() + "</div>" + filtBar("sm", STRETCH_AREAS) + '<div id="fl-sm">' + stMyList() + "</div>";
+    h += '<div class="muted" style="margin:8px 4px">My Stretching shows only what you switch on in the Stretching Library.</div>';
+  } else {
+    h += segBar("slKind", [["routines", "Routines"], ["moves", "Moves"]], ui.slKind || "routines").replace('class="seg"', 'class="seg small"');
+    h += '<div class="row" style="margin-bottom:10px"><button class="btn pri grow" data-act="srNew">+ New routine</button><button class="btn grow" data-act="stNewOpen">+ New move</button></div>';
+    h += filtBar("sl", STRETCH_AREAS) + '<div id="fl-sl">' + stLibList() + "</div>";
+  }
+  return h;
+}
+function newStForm(m) {
+  return '<div class="card"><div class="h3">New move</div><input class="f" data-in="newSt" data-k="name" placeholder="Name, e.g. Pigeon pose" value="' + esc(m.name) + '">' +
+    '<div class="chips" style="margin-top:8px">' + STRETCH_AREAS.map((a) => '<button class="chip' + (m.area === a ? " on" : "") + '" data-act="newStArea" data-v="' + a + '">' + a + "</button>").join("") + "</div>" +
+    '<div class="row" style="margin-top:8px"><label class="muted grow">Seconds<input class="f" inputmode="numeric" data-in="newSt" data-k="secs" value="' + esc(m.secs) + '"></label><button class="chip' + (m.each ? " on" : "") + '" data-act="newStEach">Each side</button></div>' +
+    '<input class="f" style="margin-top:8px" data-in="newSt" data-k="cue" placeholder="How to do it (your own words)" value="' + esc(m.cue) + '">' +
+    '<div class="row" style="margin-top:8px"><button class="btn pri grow" data-act="stNewSave">Create</button><button class="btn" data-act="stNewCancel">Cancel</button></div></div>';
+}
+function sStDetail() {
+  const m = stOf(ui.stId);
+  return '<div class="sheet-head"><button class="btn sm" data-act="sheetClose">✕</button><h2>' + esc(m.name) + "</h2></div>" +
+    '<div class="muted" style="margin-bottom:8px">' + m.area + " · " + m.secs + " s" + (m.each ? " each side" : "") + (m.custom ? " · custom" : "") + "</div>" +
+    ((m.needs || []).length ? '<div class="row" style="margin-bottom:10px">' + kitBadges(m.needs) + "</div>" : '<div class="muted" style="margin-bottom:10px">No kit needed.</div>') +
+    '<div class="card"><div>' + esc(m.cue || "No notes yet.") + "</div></div>" +
+    '<button class="btn pri big block" data-act="stStart" data-id="' + m.id + '">▶ Start timer</button>' +
+    '<div class="row"><span class="grow">Show in My Stretching</span><button class="swbtn" data-act="myToggle" data-k="stretching" data-id="' + m.id + '" aria-pressed="' + myOn("stretching", m.id) + '">' + sw(myOn("stretching", m.id)) + "</button></div>" +
+    (m.custom ? '<button class="btn block bad' + (armed("delst") ? " armed" : "") + '" data-act="stDel" data-id="' + m.id + '">' + (armed("delst") ? "Tap again to delete this move" : "Delete custom move") + "</button>" : "");
+}
+function sSrBuilder() {
+  const b = ui.sb, q = (b.q || "").toLowerCase();
+  let h = '<div class="sheet-head"><button class="btn sm" data-act="sbClose">✕</button><h2>' + (b.isNew ? "New stretching routine" : "Edit routine") + '</h2><button class="btn sm pri" data-act="sbSave">Save</button></div>' +
+    '<input class="f" style="font-size:20px;font-weight:900" data-in="sb" data-k="name" placeholder="Routine name, e.g. Evening reset" value="' + esc(b.name) + '">' +
+    '<input class="f" style="margin-top:8px" data-in="sb" data-k="notes" placeholder="Notes (optional)" value="' + esc(b.notes) + '"><div style="height:10px"></div>';
+  h += '<div class="muted" style="font-weight:800">Moves in this routine</div>';
+  if (!b.items.length) h += '<div class="muted" style="margin:6px 0">None yet. Add some below.</div>';
+  b.items.forEach((it, i) => { const m = stOf(it.st);
+    h += '<div class="card" style="padding:10px"><div class="row"><b class="grow">' + esc(m.name) + '</b><input class="f" style="width:72px;min-height:40px;text-align:center" inputmode="numeric" data-in="sbsecs" data-e="' + i + '" value="' + (it.secs || m.secs) + '" aria-label="Seconds"><span class="muted">s' + (m.each ? " ×2" : "") + '</span>' +
+      (i > 0 ? '<button class="btn sm" data-act="sbUp" data-e="' + i + '">↑</button>' : "") + '<button class="btn sm" data-act="sbRm" data-e="' + i + '">✕</button></div></div>'; });
+  h += '<div class="muted" style="font-weight:800;margin-top:12px">Add moves</div><input class="f" type="search" data-in="sbq" placeholder="Search moves" value="' + esc(b.q || "") + '" style="margin:6px 0">';
+  h += '<div class="card" style="padding:0" id="sbList">' + sbRows(q) + "</div>";
+  return h;
+}
+function sbRows(q) { return db.stretches.filter((m) => !q || m.name.toLowerCase().includes(q) || m.area.toLowerCase().includes(q)).sort((a, b) => a.name.localeCompare(b.name)).map((m) => '<button class="list-item" data-act="sbAdd" data-id="' + m.id + '"><span class="grow"><b>' + esc(m.name) + '</b><br><span class="muted">' + m.area + " · " + m.secs + " s" + (m.each ? " each side" : "") + '</span></span><span class="tag">+ Add</span></button>').join(""); }
+function sSrRun() {
+  const r = ui.sr, st = r.steps[r.i];
+  if (r.done) return '<div class="sheet-head"><button class="btn sm" data-act="srClose">✕</button><h2>' + esc(r.name) + '</h2></div><div class="card" style="text-align:center"><div class="h3">Done</div><div class="muted">' + r.steps.length + " step" + (r.steps.length === 1 ? "" : "s") + " · " + fmtMin(Math.round(r.elapsed)) + " logged.</div></div><button class=\"btn pri big block\" data-act=\"srClose\">Close</button>";
+  const nxt = r.steps[r.i + 1];
+  return '<div class="sheet-head"><button class="btn sm" data-act="srClose">✕</button><h2>' + esc(r.name) + '</h2></div>' +
+    '<div class="muted" style="text-align:center">Step ' + (r.i + 1) + " of " + r.steps.length + '</div>' +
+    '<div class="srclock" id="srClock">' + clock(Math.ceil(r.left)) + '</div>' +
+    '<div class="srbar"><div id="srFill"></div></div>' +
+    '<div class="card" style="text-align:center"><div class="h3">' + esc(st.name) + (st.side ? " · " + st.side : "") + '</div><div>' + esc(st.cue || "") + "</div></div>" +
+    '<div class="row"><button class="btn grow" data-act="srPrev"' + (r.i ? "" : " disabled") + '>‹ Back</button><button class="btn pri grow" data-act="srPause">' + (r.paused ? "Resume" : "Pause") + '</button><button class="btn grow" data-act="srNext">Skip ›</button></div>' +
+    '<div class="muted" style="text-align:center;margin-top:10px">' + (nxt ? "Next: " + esc(nxt.name) + (nxt.side ? " · " + nxt.side : "") : "Last one") + "</div>";
+}
+function srBegin(name, steps) {
+  if (!steps.length) return;
+  ui.sr = { name, steps, i: 0, left: steps[0].secs, end: Date.now() + steps[0].secs * 1000, paused: false, t0: Date.now(), elapsed: 0, done: false };
+  ui.sheet = "srun"; render();
+}
+function srGo(i) {
+  const r = ui.sr; if (!r) return;
+  if (i >= r.steps.length) { srFinish(); return; }
+  r.i = Math.max(0, i); r.left = r.steps[r.i].secs; r.end = Date.now() + r.left * 1000; r.paused = false; renderSheet();
+}
+function srFinish() {
+  const r = ui.sr; if (!r) return;
+  r.done = true; r.elapsed = (Date.now() - r.t0) / 1000;
+  update((d) => { d.stretchLog = d.stretchLog || []; d.stretchLog.push({ id: uid(), t: Date.now(), name: r.name, secs: Math.round(r.elapsed) }); });
+  alarm(); renderSheet();
+}
+function paintStretch() {
+  const r = ui.sr; if (!r || r.done || ui.sheet !== "srun") return;
+  if (!r.paused) { r.left = (r.end - Date.now()) / 1000; if (r.left <= 0) { alarm(); srGo(r.i + 1); return; } }
+  const c = $("#srClock"), fl = $("#srFill");
+  if (c) c.textContent = clock(Math.ceil(Math.max(0, r.left)));
+  if (fl) fl.style.width = Math.min(100, 100 - (r.left / r.steps[r.i].secs) * 100) + "%";
+}
+
+/* ---------------- Breathe ---------------- */
+/* phase: [label, seconds, circle size 0-1] */
+const BREATH = {
+  box: { name: "Box 4-4-4-4", blurb: "Steady and calming: in, hold, out, hold, four seconds each.", ph: [["Breathe in", 4, 1], ["Hold", 4, 1], ["Breathe out", 4, 0.42], ["Hold", 4, 0.42]] },
+  s478: { name: "4-7-8", blurb: "A slow wind-down: in for 4, hold for 7, out for 8.", ph: [["Breathe in", 4, 1], ["Hold", 7, 1], ["Breathe out", 8, 0.42]] },
+  sigh: { name: "Physiological sigh", blurb: "Two short breaths in through the nose, then one long breath out. A quick way to settle.", ph: [["Breathe in", 2, 0.75], ["A little more", 1, 1], ["Long breath out", 6, 0.42]] },
+  coherent: { name: "Coherent 5.5", blurb: "Smooth breathing at about five and a half breaths a minute: 5.5 seconds in, 5.5 out.", ph: [["Breathe in", 5.5, 1], ["Breathe out", 5.5, 0.42]] }
+};
+const BREATH_MINS = [1, 3, 5, 10];
+/* Which phase is showing, given milliseconds since the start. */
+function brAt(patId, ms) {
+  const ph = BREATH[patId].ph, cycle = ph.reduce((a, p) => a + p[1], 0) * 1000;
+  let t = ms % cycle;
+  for (let i = 0; i < ph.length; i++) { const d = ph[i][1] * 1000; if (t < d) return { i, label: ph[i][0], secs: ph[i][1], to: ph[i][2], left: (d - t) / 1000 }; t -= d; }
+  return { i: 0, label: ph[0][0], secs: ph[0][1], to: ph[0][2], left: ph[0][1] };
+}
+function brWeek() {
+  const s = monday(Date.now()), l = (db.breathLog || []).filter((x) => x.t >= s);
+  return l.length + " session" + (l.length === 1 ? "" : "s") + " this week · " + Math.round(l.reduce((a, x) => a + (x.secs || 0), 0) / 60) + " min";
+}
+function vBreathe() {
+  const b = ui.br || (ui.br = { pat: "box", mins: 3, running: false, lastPh: -1 }), P = BREATH[b.pat];
+  let h = "";
+  if (!b.running) {
+    h += '<div class="muted" style="margin:0 4px 8px">' + brWeek() + "</div>";
+    h += '<div class="card"><div class="h3">Pattern</div><div class="chips">' + Object.keys(BREATH).map((k) => '<button class="chip' + (b.pat === k ? " on" : "") + '" data-act="brPat" data-v="' + k + '">' + BREATH[k].name + "</button>").join("") + '</div><div class="muted" style="margin-top:8px">' + esc(P.blurb) + "</div></div>";
+    h += '<div class="card"><div class="h3">Length</div><div class="chips">' + BREATH_MINS.map((m) => '<button class="chip' + (b.mins === m ? " on" : "") + '" data-act="brMins" data-v="' + m + '">' + m + " min</button>").join("") + "</div></div>";
+  }
+  h += '<div class="brwrap"><div class="brring"><div class="brcircle" id="brC" style="transform:scale(.42)"></div><div class="brtext"><div id="brL">' + (b.running ? "" : "Ready") + '</div><div id="brS" class="muted"></div></div></div></div>';
+  if (b.running) h += '<div class="muted" style="text-align:center" id="brT"></div><button class="btn bad big block" data-act="brStop">Stop</button>';
+  else h += '<button class="btn pri big block" data-act="brStart">▶ Start ' + b.mins + " min · " + P.name + "</button>";
+  return h;
+}
+function brFinish(completed) {
+  const b = ui.br; if (!b || !b.running) return;
+  const secs = Math.round((Date.now() - b.start) / 1000); b.running = false; b.lastPh = -1;
+  if (secs >= 20) update((d) => { d.breathLog = d.breathLog || []; d.breathLog.push({ id: uid(), t: Date.now(), pat: b.pat, secs }); });
+  if (completed) { alarm(); toast("Done: " + fmtMin(secs) + " of " + BREATH[b.pat].name); }
+  if (ui.sec === "breathe") render();
+}
+function paintBreathe() {
+  const b = ui.br; if (!b || !b.running || ui.sec !== "breathe") return;
+  const el = Date.now() - b.start, total = b.mins * 60000;
+  if (el >= total) { brFinish(true); return; }
+  const at = brAt(b.pat, el), c = $("#brC");
+  if (!c) return;
+  if (at.i !== b.lastPh) {
+    b.lastPh = at.i;
+    c.style.transition = "transform " + at.secs + "s ease-in-out"; c.getBoundingClientRect();
+    c.style.transform = "scale(" + at.to + ")";
+  }
+  $("#brL").textContent = at.label; $("#brS").textContent = Math.ceil(at.left);
+  $("#brT").textContent = clock(Math.ceil((total - el) / 1000)) + " left";
+}
+
+/* ---------------- Me: weekly snapshot ---------------- */
+function weeklySnapshot() {
+  const p = db.profile || {}, bw = (db.body || []).filter((e) => e.weight != null).sort((a, b) => a.date.localeCompare(b.date)), lw = bw[bw.length - 1];
+  const now = lw ? lw.weight : p.weight, goal = p.goalWeight;
+  const wkStart = monday(Date.now()), wk = weekStats(wkStart), tgt = db.settings.z2target || 210, useT = feat("zone2Target");
+  const bp = bpSorted(), cut = isoDay(Date.now() - 7 * 864e5), w7 = bp.filter((b) => b.date >= cut);
+  const av = (k) => Math.round(w7.reduce((a, b) => a + (b[k] || 0), 0) / w7.length);
+  let wDelta = null;
+  if (lw) { const old = bw.filter((e) => dayT(e.date) <= dayT(lw.date) - 6 * 864e5); if (old.length) wDelta = r2(lw.weight - old[old.length - 1].weight); }
+  const start = bw.length ? bw[0].weight : p.weight;
+  let h = '<div class="card snap"><div class="row"><div class="h3 grow" style="margin:0">This week</div><span class="muted">from ' + fmtD(wkStart) + "</span></div>";
+  h += '<div class="snap-row"><span class="snap-l">Weight</span><span class="snap-v">' + (now != null ? "<b>" + fN(now) + " kg</b>" : "<b>—</b>") + "</span></div>";
+  h += '<div class="muted snap-s">' + (now == null ? "Add your weight in Profile or under Body." : (goal != null ? "Goal " + fN(goal) + " kg · " + (now > goal ? fN(r2(now - goal)) + " kg to go" : now < goal ? "below goal by " + fN(r2(goal - now)) + " kg" : "at goal") : "Add a goal weight in Profile to see how far you have to go.") + (wDelta != null ? " · " + (wDelta > 0 ? "+" : "") + fN(wDelta) + " kg over the last week" : "")) + "</div>";
+  if (now != null && goal != null && start != null && start > goal) h += '<div class="srbar"><div style="width:' + Math.max(0, Math.min(100, Math.round(((start - now) / (start - goal)) * 100))) + '%"></div></div>';
+  h += '<div class="snap-row"><span class="snap-l">Blood pressure</span><span class="snap-v">' + (w7.length ? "<b>" + av("sys") + "/" + av("dia") + "</b>" : "<b>—</b>") + "</span></div>";
+  h += '<div class="muted snap-s">' + (w7.length ? "Average of " + w7.length + " reading" + (w7.length === 1 ? "" : "s") + " in the last 7 days" : "No readings in the last 7 days. Add one under Stats › BP.") + "</div>";
+  h += '<div class="snap-row"><span class="snap-l">Zone 2 minutes</span><span class="snap-v"><b>' + wk.z2 + "</b>" + (useT ? ' <small>/ ' + tgt + "</small>" : "") + "</span></div>";
+  if (useT) h += '<div class="srbar"><div style="width:' + Math.max(0, Math.min(100, Math.round((wk.z2 / tgt) * 100))) + '%"></div></div>';
+  else h += '<div class="muted snap-s">This week so far</div>';
+  return h + nutritionSnapRows() + "</div>";
+}
+
+/* ---------------- Settings: My lists ---------------- */
+function vMyLists() {
+  const w = libRoutines().filter((t) => myOn("workouts", t.id) && !t._virtual).length, e = (db.kit || []).filter((k) => eqAvail(k.id)).length, s = db.stretchRoutines.filter((r) => myOn("stretching", r.id)).length + db.stretches.filter((m) => myOn("stretching", m.id)).length;
+  return '<div class="card"><div class="h3">My lists</div><div class="muted" style="margin-bottom:6px">Each profile picks what it uses from the libraries. Switches live on each item, inside the section.</div>' +
+    '<button class="btn block left" data-act="openMy" data-v="workouts"><span class="grow">My Workouts</span><span class="muted">' + w + ' on ›</span></button>' +
+    '<button class="btn block left" data-act="openMy" data-v="equipment"><span class="grow">My Equipment</span><span class="muted">' + e + ' on ›</span></button>' +
+    '<button class="btn block left" data-act="openMy" data-v="stretching"><span class="grow">My Stretching</span><span class="muted">' + s + ' on ›</span></button>' +
+    '<button class="btn block' + (armed("resetmy") ? " armed" : "") + '" data-act="resetMy">' + (armed("resetmy") ? "Tap again to reset all three lists" : "Reset my lists to the starter defaults") + "</button>" +
+    '<div class="muted" style="margin-top:6px">Reset switches off the starter items and keeps everything you made yourself. Nothing is deleted.</div></div>';
+}
+
+/* ---------------- actions and inputs for the libraries ---------------- */
+const A4 = {
+  seg: (el) => { ui[el.dataset.k] = el.dataset.v; ui.arm = null; render(); window.scrollTo(0, 0); },
+  fPart: (el) => { F(el.dataset.s).part = el.dataset.v; keepScroll(render); },
+  myToggle: (el) => {
+    const k = el.dataset.k, id = el.dataset.id;
+    if (k === "equipment" && id === EQ_BODY) return;
+    const on = !myOn(k, id);
+    if (k === "workouts" && on && !db.templates.some((t) => t.id === id)) materialiseStarter(id);
+    update((d) => { d.my = d.my || {}; d.my[k] = d.my[k] || {}; d.my[k][id] = on; });
+    if (ui.sheet === "stdetail") renderSheet(); else keepScroll(render);
+  },
+  openMy: (el) => {
+    const v = el.dataset.v; ui.setPage = null; ui.arm = null;
+    if (v === "workouts") { ui.sec = "workout"; ui.tab = "routines"; ui.rtSeg = "my"; }
+    else if (v === "equipment") { ui.sec = "workout"; ui.tab = "equipment"; ui.eqSeg = "my"; }
+    else { ui.sec = "stretch"; ui.stSeg = "my"; }
+    render(); window.scrollTo(0, 0);
+  },
+  resetMy: () => twoTap("resetmy", () => {
+    update((d) => {
+      d.my = { workouts: {}, equipment: {}, stretching: defaultMyStretching() };
+      /* things you made or imported yourself stay switched on; only the starter items go back to defaults */
+      d.templates.forEach((t) => { if (!/^prog-/.test(t.id)) d.my.workouts[t.id] = true; });
+      d.kit.forEach((k) => { if (!/^eq-/.test(k.id)) d.my.equipment[k.id] = true; });
+      d.stretches.concat(d.stretchRoutines).forEach((x) => { if (!SEED_ID.test(x.id)) d.my.stretching[x.id] = true; });
+    });
+    toast("My lists reset to the starter defaults"); render();
+  }),
+  exNeed: (el) => {
+    const id = el.dataset.id;
+    update((d) => { const e = d.exercises.find((x) => x.id === ui.exId); if (!e) return; e.needs = e.needs || []; const i = e.needs.indexOf(id); if (i >= 0) e.needs.splice(i, 1); else e.needs.push(id); });
+    renderSheet();
+  },
+  /* stretch */
+  stDetail: (el) => { ui.stId = el.dataset.id; ui.sheet = "stdetail"; render(); $("#sheetInner").scrollTop = 0; },
+  stStart: (el) => { const m = stOf(el.dataset.id); srBegin(m.name, srSteps({ items: [{ st: m.id, secs: null }] })); },
+  srStart: (el) => { const r = db.stretchRoutines.find((x) => x.id === el.dataset.id); if (r) srBegin(r.name, srSteps(r)); },
+  srPause: () => { const r = ui.sr; if (!r) return; if (r.paused) { r.end = Date.now() + r.left * 1000; r.paused = false; } else { r.left = (r.end - Date.now()) / 1000; r.paused = true; } renderSheet(); },
+  srNext: () => srGo(ui.sr.i + 1),
+  srPrev: () => srGo(ui.sr.i - 1),
+  srClose: () => { ui.sr = null; ui.sheet = null; $("#sheet").hidden = true; render(); },
+  stNewOpen: () => { ui.newSt = { name: "", area: "Full body", secs: 30, each: false, cue: "" }; render(); },
+  newStArea: (el) => { if (ui.newSt) ui.newSt.area = el.dataset.v; render(); },
+  newStEach: () => { if (ui.newSt) ui.newSt.each = !ui.newSt.each; render(); },
+  stNewCancel: () => { ui.newSt = null; render(); },
+  stNewSave: () => {
+    const m = ui.newSt; if (!m || !String(m.name).trim()) { toast("Give the move a name"); return; }
+    const mv = { id: uid(), name: String(m.name).trim(), area: m.area, secs: Math.max(5, Math.round(num(m.secs) || 30)), each: !!m.each, needs: [], cue: String(m.cue || "").trim(), custom: true };
+    update((d) => { d.stretches.push(mv); d.my.stretching[mv.id] = true; });
+    ui.newSt = null; toast("Move added to the library and My Stretching"); render();
+  },
+  stDel: (el) => twoTap("delst", () => { const id = el.dataset.id; update((d) => { d.stretches = d.stretches.filter((x) => x.id !== id); d.stretchRoutines.forEach((r) => { r.items = r.items.filter((it) => it.st !== id); }); }); closeSheet(); render(); }),
+  srNew: () => { ui.sb = { id: uid(), isNew: true, name: "", notes: "", items: [], q: "" }; ui.sheet = "sbuilder"; render(); },
+  srEdit: (el) => { const r = db.stretchRoutines.find((x) => x.id === el.dataset.id); if (r) { ui.sb = Object.assign(clone(r), { isNew: false, q: "" }); ui.sheet = "sbuilder"; render(); } },
+  srCopy: (el) => { const r = db.stretchRoutines.find((x) => x.id === el.dataset.id); if (!r) return; const c = clone(r); c.id = uid(); c.name = r.name + " (copy)"; c.custom = true; update((d) => { d.stretchRoutines.push(c); d.my.stretching[c.id] = true; }); toast("Copied: it is in My Stretching, ready to edit"); render(); },
+  srDel: (el) => twoTap("delsr" + el.dataset.id, () => { update((d) => { d.stretchRoutines = d.stretchRoutines.filter((x) => x.id !== el.dataset.id); }); render(); }),
+  sbClose: () => { ui.sb = null; closeSheet(); render(); },
+  sbAdd: (el) => { ui.sb.items.push({ st: el.dataset.id, secs: null }); renderSheet(); },
+  sbRm: (el) => { ui.sb.items.splice(I(el, "e"), 1); renderSheet(); },
+  sbUp: (el) => { const i = I(el, "e"), it = ui.sb.items; it.splice(i - 1, 0, it.splice(i, 1)[0]); renderSheet(); },
+  sbSave: () => {
+    const b = ui.sb; if (!b) return;
+    if (!String(b.name).trim()) { toast("Give the routine a name"); return; }
+    if (!b.items.length) { toast("Add at least one move"); return; }
+    const r = { id: b.id, name: String(b.name).trim(), notes: String(b.notes || "").trim(), custom: true, items: b.items.map((it) => ({ st: it.st, secs: it.secs || null })) };
+    update((d) => { const i = d.stretchRoutines.findIndex((x) => x.id === r.id); if (i >= 0) d.stretchRoutines[i] = r; else { d.stretchRoutines.push(r); d.my.stretching[r.id] = true; } });
+    ui.sb = null; toast('Saved "' + r.name + '"'); closeSheet(); render();
+  },
+  /* breathe */
+  brPat: (el) => { ui.br.pat = el.dataset.v; render(); },
+  brMins: (el) => { ui.br.mins = I(el, "v"); render(); },
+  brStart: () => { Object.assign(ui.br, { running: true, start: Date.now(), lastPh: -1 }); render(); paintBreathe(); },
+  brStop: () => { brFinish(false); }
+};
+const IN4 = {
+  fq: (el) => {
+    const s = el.dataset.s, box = document.getElementById("fl-" + s); F(s).q = el.value;
+    if (s === "eq") { if (box) box.innerHTML = eqRows(ui.eqSeg || "my"); return; }
+    const fn = { wm: myRoutineList, wl: libRoutineList, sm: stMyList, sl: stLibList }[s]; if (box && fn) box.innerHTML = fn();
+  },
+  fEq: (el) => { F(el.dataset.s).eq = el.value; render(); },
+  newSt: (el) => { if (ui.newSt) ui.newSt[el.dataset.k] = el.value; },
+  sb: (el) => { if (ui.sb) ui.sb[el.dataset.k] = el.value; },
+  sbsecs: (el) => { if (ui.sb) { const v = num(el.value); ui.sb.items[I(el, "e")].secs = v != null && v >= 5 ? Math.round(v) : null; } },
+  sbq: (el) => { if (ui.sb) { ui.sb.q = el.value; const b = $("#sbList"); if (b) b.innerHTML = sbRows(el.value.toLowerCase()); } }
+};
+
+function stopBreatheQuiet() { if (ui.br && ui.br.running) brFinish(false); }
+IN4.pickEq = (el) => { if (ui.pick) { ui.pick.eq = el.value; renderSheet(); } };
 
 /* ---------------- UI state (not saved) ---------------- */
 const ui = {
@@ -798,7 +1448,8 @@ const ui = {
   adding: false,
   setPage: null,
   picker: {},
-  secForm: {}
+  secForm: {},
+  eqSeg: "my", rtSeg: "my", stSeg: "my", slKind: "routines", br: null, sr: null, sb: null, newSt: null, stId: null
 };
 ui.rest = null;
 
@@ -1001,7 +1652,7 @@ function tgtTxt(s, type) {
   if (type === "duration") return (s.sec != null ? s.sec + "s" : "") + (s.w ? " +" + fN(s.w) + " kg" : "");
   return (s.w != null ? fN(s.w) + " kg" : "") + (s.r != null ? (s.w != null ? " × " : "") + s.r + " reps" : "");
 }
-function closeSheet() { ui.sheet = null; ui.pick = null; ui.exId = null; $("#sheet").hidden = true; }
+function closeSheet() { ui.sheet = null; ui.pick = null; ui.exId = null; ui.sr = null; ui.sb = null; ui.stId = null; $("#sheet").hidden = true; }
 
 /* ---------------- import / export ---------------- */
 const buildJSON = () => JSON.stringify({ ...db, exportedAt: new Date().toISOString(), note: "MOT Arete backup (jkm-gymlog format). start/end are epoch milliseconds. Weights kg, distance km, durations seconds. Set type N normal, W warm-up, D drop, F failure. e1RM uses Epley." }, null, 1);
@@ -1031,8 +1682,10 @@ async function shareFile(name, text, mime) {
 async function copyText(text) { try { await navigator.clipboard.writeText(text); toast("Copied to clipboard"); } catch (e) { toast("Copy blocked: use Export file instead"); } }
 /* Accepts a MOT Arete / MOT Gym / Gym Log Page export (format "jkm-gymlog"). */
 function keepProfileIdentity() {
-  const p = (db && db.profile) || {};
-  return { name: p.name || "", dob: p.dob || "", pin: p.pin || null, firstName: p.firstName || "", lastName: p.lastName || "", phone: p.phone || "", email: p.email || "" };
+  const p = (db && db.profile) || {}, out = {};
+  ["name", "dob", "firstName", "lastName", "phone", "email"].forEach((k) => { if (p[k]) out[k] = p[k]; });
+  if (p.pin) out.pin = p.pin;
+  return out;
 }
 function applyProfileIdentity(keep) {
   if (!keep || !(keep.name || keep.dob || keep.pin)) return;
@@ -1048,6 +1701,12 @@ function restore(text, mode) {
   else update((d) => {
     const mergeIn = (a, b) => { const m = new Map(a.map((x) => [x.id, x])); (b || []).forEach((x) => m.set(x.id, x)); return Array.from(m.values()); };
     d.exercises = mergeIn(d.exercises, j.exercises); d.workouts = mergeIn(d.workouts, j.workouts); d.templates = mergeIn(d.templates, j.templates); d.body = mergeIn(d.body, j.body); d.bp = mergeIn(d.bp || [], j.bp); d.kit = mergeIn(d.kit || [], j.kit);
+    d.stretches = mergeIn(d.stretches || [], j.stretches); d.stretchRoutines = mergeIn(d.stretchRoutines || [], j.stretchRoutines);
+    d.stretchLog = mergeIn(d.stretchLog || [], j.stretchLog); d.breathLog = mergeIn(d.breathLog || [], j.breathLog);
+    d.my = d.my || { workouts: {}, equipment: {}, stretching: {} };
+    ["workouts", "equipment", "stretching"].forEach((k) => { d.my[k] = Object.assign(d.my[k] || {}, (j.my || {})[k] || {}); });
+    nutMerge(d, j);
+    tagExercises(d); (d.kit || []).forEach((k) => { if (k.custom === undefined) k.custom = !SEED_ID.test(k.id); });
     if (j.settings) Object.assign(d.settings, j.settings);
     d.settings.setupDone = true;
     if (j.units) d.units = Object.assign(d.units || {}, j.units);
@@ -1165,7 +1824,6 @@ function programmeRoutines() {
         px(pid("Rope Hammer Curl (Cable)"), "N", yR(10, 12, 90, "To failure."))] },
     { id: "prog-z2long", name: "Sun · Long Zone 2", folder: F, notes: "Cross-trainer 45–60 min. Rest from weights. Add the posture block if you like.",
       exercises: [Z2(50)] },
-    { id: "prog-primer", name: "Posture primer (6 min)", folder: F, notes: "Straight after Zone 2 on lifting days.", exercises: PRIMER() },
     // MOT programme: kept for reference; pairs are supersets; 3 sets each; reps/loads were never set
     { id: "prog-mot1", name: "MOT Full Body 1", folder: M, notes: "Coach-plan full-body session. Pairs are supersets.",
       exercises: (() => { const a = uid(), b = uid(); return [
@@ -1184,12 +1842,12 @@ function programmeRoutines() {
   ];
 }
 /* Adds the programme exercises and routines (replacing earlier copies of the same ids). */
-function ensureProgExercises() {
-  update((d) => {
-    const have = new Set(d.exercises.map((e) => e.id));
-    PROG_EX.forEach(([name, part, type]) => { if (!have.has(pid(name))) d.exercises.push({ id: pid(name), name, part, type, custom: true }); });
-  });
+/* Starter exercises (kit-tagged). Plain object version so loading and defaults can both use it. */
+function progExercisesInto(d) {
+  const have = new Set(d.exercises.map((e) => e.id));
+  PROG_EX.forEach(([name, part, type]) => { if (!have.has(pid(name))) { const e = { id: pid(name), name, part, type, custom: false, starter: true }; e.needs = autoNeeds(e); d.exercises.push(e); } });
 }
+function ensureProgExercises() { update((d) => { progExercisesInto(d); }); }
 function loadProgramme() {
   ensureProgExercises();
   update((d) => {
@@ -1365,9 +2023,10 @@ function vWorkout() {
     h += '<div class="card"><div class="h3">Quick start</div>' +
       '<button class="btn pri big block" data-act="startEmpty">Start an empty workout</button>' +
       (last ? '<button class="btn block left" data-act="repeatLast">↻ Repeat last: ' + esc(last.name) + " (" + fmtD(last.start) + ")</button>" : "") + "</div>";
-    h += '<div class="card"><div class="row"><div class="h3 grow" style="margin:0">Start from a routine</div><button class="btn sm" data-act="newRoutine">+ New</button></div>';
-    if (!db.templates.length) h += '<div class="muted" style="margin-top:8px">No routines yet.</div><button class="btn block" data-act="loadProg">Load starter templates (Push, Legs, Pull…)</button>';
-    const groups = folderGroups(), showF = groups.some((g) => g[0] !== "");
+    const mine = libRoutines().filter((t) => myOn("workouts", t.id) && !t._virtual && (!onlyKit() || canDo(routineNeeds(t))));
+    h += '<div class="card"><div class="row"><div class="h3 grow" style="margin:0">My Workouts</div><button class="btn sm" data-act="newRoutine">+ New</button><button class="btn sm" data-act="openMy" data-v="workouts">All ›</button></div>';
+    if (!mine.length) h += '<div class="muted" style="margin-top:8px">Nothing switched on yet. Pick routines from the Workout Library, or build your own.</div><button class="btn block" data-act="openMy" data-v="workouts">Open My Workouts</button>';
+    const groups = folderOrder(mine), showF = groups.some((g) => g[0] !== "");
     groups.forEach(([f, list]) => {
       if (showF) h += '<div class="muted" style="font-weight:800;margin:12px 2px 0">' + esc(f || "No folder") + "</div>";
       list.forEach((tp) => { h += '<button class="btn block left" data-act="startTpl" data-id="' + tp.id + '"><span class="grow">' + esc(tp.name) + '</span><span class="muted">' + tp.exercises.length + " ex</span></button>"; });
@@ -1447,23 +2106,6 @@ function exerciseCard(we, i, a, letters) {
 }
 
 /* ---------- Routines tab ---------- */
-function vRoutines() {
-  let h = '<div class="row" style="margin-bottom:12px"><button class="btn pri big grow" data-act="newRoutine">+ New routine</button></div>';
-  if (!db.templates.length) h += '<div class="card empty">No routines yet.<br>Build one with planned sets, reps, weights and rest, or load the starter templates.</div>';
-  folderGroups().forEach(([f, list]) => {
-    h += sectionLabel("📁 " + esc(f || "No folder"));
-    list.forEach((tp) => {
-      h += '<div class="card"><div class="row"><div class="h3 grow" style="margin:0">' + esc(tp.name) + '</div><span class="muted">' + tp.exercises.length + " ex</span></div>";
-      if (tp.notes) h += '<div class="muted" style="margin-top:4px">' + esc(tp.notes) + "</div>";
-      h += '<details style="margin:6px 0"><summary class="muted">Exercises</summary>' + tp.exercises.map((we) => { const ex = exOf(we.exId); const work = we.sets.filter((s) => s.type !== "W"), wu = we.sets.length - work.length; const fs = work[0] || we.sets[0]; const g = we.lo ? we.lo + "–" + we.hi + " reps" : fs ? tgtTxt(fs, ex.type) : ""; return '<div class="muted" style="margin-top:3px">' + (wu ? wu + "W + " : "") + work.length + " × " + esc(ex.name) + (g ? " · " + esc(g) : "") + (we.rest ? " · rest " + clock(we.rest) : "") + (we.ss ? " · superset" : "") + "</div>"; }).join("") + "</details>";
-      h += '<div class="row"><button class="btn pri grow" data-act="startTpl" data-id="' + tp.id + '">▶ Start</button><button class="btn sm" data-act="editTpl" data-id="' + tp.id + '">Edit</button><button class="btn sm" data-act="dupTpl" data-id="' + tp.id + '">Copy</button>' +
-        '<button class="btn sm' + (armed("deltpl" + tp.id) ? " armed" : "") + '" data-act="delTpl" data-id="' + tp.id + '">' + (armed("deltpl" + tp.id) ? "Delete?" : "🗑") + "</button></div></div>";
-    });
-  });
-  h += '<button class="btn block" data-act="loadProg">' + (db.settings.progLoaded ? "↻ Reload starter templates" : "Load starter templates (Strength week + MOT)") + "</button>" +
-    '<div class="muted" style="margin-top:6px">Optional templates: Push, Legs, Zone 2 + stability, Pull, SkiErg 4×4, Shoulders + Arms, Long Zone 2, Posture primer and MOT Full Body 1–3, with sets, rep ranges, rest and cues. Reloading resets those routines to the plan; your own routines are untouched.</div>';
-  return h;
-}
 
 /* ---------- History tab ---------- */
 function vHistory() {
@@ -1565,10 +2207,6 @@ function vBP() {
 }
 
 /* ---------- Exercises tab ---------- */
-function exList(q, part) {
-  const ql = q.trim().toLowerCase();
-  return db.exercises.filter((e) => (part === "All" || e.part === part) && (!ql || e.name.toLowerCase().includes(ql))).sort((a, b) => a.name.localeCompare(b.name));
-}
 function useCounts() { const c = {}; db.workouts.forEach((w) => w.exercises.forEach((we) => { c[we.exId] = (c[we.exId] || 0) + 1; })); return c; }
 function newExForm(mk, scope) {
   return '<div class="card"><div class="h3">New exercise</div><input class="f" data-in="mk" data-scope="' + scope + '" data-k="name" placeholder="Name, e.g. Incline Smith Press" value="' + esc(mk.name) + '">' +
@@ -1576,24 +2214,16 @@ function newExForm(mk, scope) {
     '<div class="chips" style="margin-top:8px">' + Object.keys(TYPES).map((k) => '<button class="chip' + (mk.type === k ? " on" : "") + '" data-act="mkType" data-scope="' + scope + '" data-v="' + k + '">' + TYPES[k] + "</button>").join("") + "</div>" +
     '<div class="row" style="margin-top:8px"><button class="btn pri grow" data-act="mkSave" data-scope="' + scope + '">Create</button><button class="btn" data-act="mkCancel" data-scope="' + scope + '">Cancel</button></div></div>';
 }
-function vExercises() {
-  let h = '<div class="row" style="margin-bottom:8px"><input class="f grow" type="search" data-in="exQ" placeholder="Search exercises" value="' + esc(ui.exQ) + '"><button class="btn" data-act="newExOpen">+ New</button></div>' +
-    '<div class="chips" style="margin-bottom:10px">' + ["All"].concat(PARTS).map((p) => '<button class="chip' + (ui.exPart === p ? " on" : "") + '" data-act="exPart" data-v="' + p + '">' + p + "</button>").join("") + "</div>";
-  if (ui.newEx) h += newExForm(ui.newEx, "tab");
-  return h + '<div class="card" style="padding:0" id="exListBox">' + exRows(exList(ui.exQ, ui.exPart), useCounts()) + "</div>";
-}
-function exRows(list, cnt) {
-  if (!list.length) return '<div class="empty">No match. Tap “+ New” to add it.</div>';
-  return list.map((e) => '<button class="list-item" data-act="exDetail" data-id="' + e.id + '"><span class="grow"><b>' + esc(e.name) + '</b><br><span class="muted">' + e.part + (e.custom ? " · custom" : "") + (e.type !== "weight" ? " · " + TYPES[e.type] : "") + "</span></span>" + (cnt[e.id] ? '<span class="tag">' + cnt[e.id] + "×</span>" : "") + "</button>").join("");
-}
 
 /* ---------- Settings tab ---------- */
 /* ---------- sheets ---------- */
 function sPicker() {
-  const p = ui.pick, list = exList(p.q, p.part);
+  const p = ui.pick, list = exList(p.q, p.part, p.eq, p.target === "kit");
   let h = '<div class="sheet-head"><button class="btn sm" data-act="pickClose">✕</button><h2>Add exercises</h2><button class="btn sm" data-act="pickNew">+ New</button></div>' +
     '<input class="f" type="search" data-in="pickQ" placeholder="Search" value="' + esc(p.q) + '">' +
     '<div class="chips" style="margin:8px 0">' + ["All"].concat(PARTS).map((x) => '<button class="chip' + (p.part === x ? " on" : "") + '" data-act="pickPart" data-v="' + x + '">' + x + "</button>").join("") + "</div>";
+  if (p.target !== "kit") h += '<div class="row" style="margin-bottom:8px"><select class="f fsel" data-in="pickEq" aria-label="Equipment filter"><option value="">Any equipment</option>' +
+    (db.kit || []).slice().sort((a, b) => a.name.localeCompare(b.name)).map((k) => '<option value="' + k.id + '"' + (p.eq === k.id ? " selected" : "") + ">" + esc(k.name) + "</option>").join("") + "</select>" + onlyChip() + "</div>";
   if (p.mk) h += newExForm(p.mk, "pick");
   h += '<div class="card" style="padding:0" id="pickList">' + pickRows(list, useCounts()) + "</div>";
   h += '<div class="sheet-foot"><button class="btn pri grow" data-act="pickAdd"' + (p.sel.length ? "" : " disabled") + ">Add " + (p.sel.length || "") + "</button>" +
@@ -1603,7 +2233,7 @@ function sPicker() {
 function pickRows(list, cnt) {
   const p = ui.pick;
   if (!list.length) return '<div class="empty">No match. Tap “+ New” to create it.</div>';
-  return list.map((e) => { const i = p.sel.indexOf(e.id); return '<button class="list-item' + (i >= 0 ? " sel" : "") + '" data-act="pickToggle" data-id="' + e.id + '"><span class="chk">' + (i >= 0 ? i + 1 : "") + '</span><span class="grow"><b>' + esc(e.name) + '</b><br><span class="muted">' + e.part + (e.custom ? " · custom" : "") + "</span></span>" + (cnt[e.id] ? '<span class="tag">' + cnt[e.id] + "×</span>" : "") + "</button>"; }).join("");
+  return list.map((e) => { const i = p.sel.indexOf(e.id); return '<button class="list-item' + (i >= 0 ? " sel" : "") + '" data-act="pickToggle" data-id="' + e.id + '"><span class="chk">' + (i >= 0 ? i + 1 : "") + '</span><span class="grow"><b>' + esc(e.name) + '</b><br><span class="muted">' + e.part + (e.custom ? " · custom" : "") + "</span>" + ((e.needs || []).length ? '<span class="kit-row">' + kitBadges(e.needs) + "</span>" : "") + "</span>" + (cnt[e.id] ? '<span class="tag">' + cnt[e.id] + "×</span>" : "") + "</button>"; }).join("");
 }
 function sBuilder() {
   const r = ui.rb, letters = {}; let n = 0;
@@ -1673,6 +2303,7 @@ function sExDetail() {
     const ks = Object.keys(rm).map(Number).sort((a, b) => a - b);
     if (ks.length) h += '<div class="card"><div class="h3">Rep records</div>' + ks.map((k) => '<div class="row" style="min-height:30px"><b style="width:60px">' + k + ' RM</b><span class="grow">' + fN(rm[k].w) + ' kg</span><span class="muted">' + fmtD(rm[k].t) + "</span></div>").join("") + "</div>";
   }
+  h += exNeedsEditor(ex);
   h += '<div class="card"><div class="h3">History</div>' + (ss.length ? ss.slice().reverse().slice(0, 30).map((x) => '<div style="margin-bottom:8px"><b>' + fmtD(x.w.start) + '</b> <span class="muted">' + esc(x.w.name) + '</span><div class="muted" style="font-size:14px">' + x.sets.map((s) => esc(setTxt(s, ex.type))).join(" · ") + "</div></div>").join("") : '<div class="muted">Not logged yet.</div>') + "</div>";
   if (ex.custom) h += '<button class="btn block bad' + (armed("delex") ? " armed" : "") + '" data-act="delEx">' + (armed("delex") ? "Tap again to delete this exercise" : "Delete custom exercise") + "</button>";
   return h;
@@ -1682,46 +2313,19 @@ function sExDetail() {
 /* =====================================================================
    FIRST-RUN SETUP and KIT LIST
    ===================================================================== */
-function suggestedKit() {
-  return [
-    { id: "kit-rope-36", name: "Cable rope 36\"", kind: "attachment", notes: "Arms: tricep pushdown, overhead extension, hammer curl",
-      exIds: ["x-triceps-rope-pushdown-cable", "x-overhead-triceps-extension-cable", "p-rope-hammer-curl-cable"] },
-    { id: "kit-rope-62", name: "Cable rope 62\"", kind: "attachment", notes: "Face pulls and rope rows. Used on Pull day and in the posture primer.",
-      exIds: ["x-face-pull-cable"] },
-    { id: "kit-mat", name: "Mat", kind: "other", notes: "Floor work and the posture primer.",
-      exIds: ["p-chin-tuck-wall", "p-neck-isometrics-4-ways", "p-wall-slide", "p-thoracic-extension-bench"] }
-  ];
-}
-function kitFor(exId) { return (db.kit || []).filter((k) => (k.exIds || []).includes(exId)); }
+function kitFor(exId) { return ((exOf(exId).needs) || []).map((id) => eqById(id)).filter((k) => k && k.id !== EQ_BODY); }
 function kitTags(exId) { return kitFor(exId).map((k) => '<span class="kit-tag">' + esc(k.name) + "</span>").join(""); }
 
-function vKit() {
-  const list = db.kit || [];
-  let h = '<div class="card"><div class="row"><div class="h3 grow" style="margin:0">Kit list</div><button class="btn sm" data-act="kitNew">+ Add</button></div>' +
-    '<div class="muted" style="margin:6px 0 8px">Attachments and gear on this device. Linked exercises show the item during a workout.</div>';
-  if (!list.length) h += '<div class="muted">Nothing in your kit yet.</div>';
-  list.forEach((k) => {
-    const names = (k.exIds || []).map((id) => exOf(id).name).join(", ");
-    h += '<div class="card" style="background:var(--card2);margin:8px 0 0"><div class="row"><b class="grow">' + esc(k.name) + '</b>' +
-      '<button class="btn sm" data-act="kitEdit" data-id="' + k.id + '">Edit</button>' +
-      '<button class="btn sm' + (armed("delkit" + k.id) ? " armed" : "") + '" data-act="kitDel" data-id="' + k.id + '">' + (armed("delkit" + k.id) ? "Delete?" : "🗑") + "</button></div>" +
-      (k.notes ? '<div class="muted" style="margin-top:4px">' + esc(k.notes) + "</div>" : "") +
-      (names ? '<div class="muted" style="margin-top:2px">Used on: ' + esc(names) + "</div>" : "") + "</div>";
-  });
-  const missing = suggestedKit().filter((s) => !list.some((k) => k.id === s.id));
-  if (missing.length) h += '<button class="btn block" data-act="kitSuggest">Add example kit (36" rope, 62" rope, mat)</button>' +
-    '<div class="muted" style="margin-top:6px">A starter suggestion only — 36" cable rope for arms (pushdowns, overhead extensions, hammer curls), 62" cable rope for face pulls and rope rows (Pull day and the posture primer), and a mat. Nothing is added until you tap the button.</div>';
-  if (ui.kitEdit) h += sKitEdit();
-  return h + "</div>";
-}
 function sKitEdit() {
-  const k = ui.kitEdit, names = (k.exIds || []).map((id) => { const ex = exOf(id); return '<div class="row" style="margin-top:4px"><span class="grow">' + esc(ex.name) + '</span><button class="btn sm" data-act="kitUnlink" data-id="' + id + '">Remove</button></div>'; }).join("");
-  return '<div class="card" style="margin-top:12px;border-color:var(--acc)"><div class="h3">' + (k.id && (db.kit || []).some((x) => x.id === k.id) ? "Edit kit item" : "New kit item") + "</div>" +
-    '<label class="muted">Name<input class="f" data-in="kitf" data-k="name" value="' + esc(k.name || "") + '" placeholder="e.g. Cable rope 62 in"></label>' +
+  const k = ui.kitEdit, exists = (db.kit || []).some((x) => x.id === k.id), isCustom = !exists || (db.kit.find((x) => x.id === k.id) || {}).custom !== false;
+  const names = (k.exIds || []).map((id) => { const ex = exOf(id); return '<div class="row" style="margin-top:4px"><span class="grow">' + esc(ex.name) + '</span><button class="btn sm" data-act="kitUnlink" data-id="' + id + '">Remove</button></div>'; }).join("");
+  return '<div class="card" style="margin-top:12px;border-color:var(--acc)"><div class="h3">' + (exists ? "Edit equipment" : "New equipment") + "</div>" +
+    '<label class="muted">Name<input class="f" data-in="kitf" data-k="name" value="' + esc(k.name || "") + '" placeholder="e.g. Landmine attachment"></label>' +
     '<label class="muted" style="display:block;margin-top:8px">Notes<input class="f" data-in="kitf" data-k="notes" value="' + esc(k.notes || "") + '" placeholder="What you use it for"></label>' +
-    '<div class="muted" style="margin-top:10px;font-weight:800">Linked exercises</div>' + (names || '<div class="muted">None yet.</div>') +
+    '<div class="muted" style="margin-top:10px;font-weight:800">Exercises that need it</div>' + (names || '<div class="muted">None yet.</div>') +
     '<button class="btn block" data-act="kitPickEx">+ Link exercises</button>' +
-    '<div class="row" style="margin-top:8px"><button class="btn pri grow" data-act="kitSave">Save</button><button class="btn grow" data-act="kitCancel">Cancel</button></div></div>';
+    '<div class="row" style="margin-top:8px"><button class="btn pri grow" data-act="kitSave">Save</button><button class="btn grow" data-act="kitCancel">Cancel</button>' +
+    (exists && isCustom ? '<button class="btn bad' + (armed("delkit" + k.id) ? " armed" : "") + '" data-act="kitDel" data-id="' + k.id + '">' + (armed("delkit" + k.id) ? "Delete?" : "🗑") + "</button>" : "") + "</div></div>";
 }
 
 
@@ -1739,14 +2343,18 @@ const ICONS = {
   meditate: '<circle cx="12" cy="6" r="2.4"/><path d="M12 9v4M6 20c0-4 2.5-6 6-6s6 2 6 6M4 20h16"/>',
   sleep: '<path d="M20 14.5A8.5 8.5 0 1 1 9.5 4 6.8 6.8 0 0 0 20 14.5z"/>',
   me: '<path d="M12 12a4 4 0 1 0-4-4 4 4 0 0 0 4 4z"/><path d="M4 20a8 8 0 0 1 16 0"/>',
+  stretch: '<circle cx="12" cy="4.5" r="2"/><path d="M12 7v6M4.5 9.5 12 8l7.5 1.5M9 21l3-8 3 8"/>',
+  equipment: '<path d="M9 8a3 3 0 0 1 6 0"/><circle cx="12" cy="15" r="6"/>',
+  nutrition: '<path d="M12 8c-2.4-2.2-7-1.2-7 3.8 0 4.6 3 8.2 5.2 8.2 1 0 1.2-.4 1.8-.4s.8.4 1.8.4c2.2 0 5.2-3.6 5.2-8.2 0-5-4.6-6-7-3.8z"/><path d="M12 8c0-2 1-3.4 3-4"/>',
   settings: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>'
 };
 const icon = (k, cls) => '<svg class="' + (cls || "ti") + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + ICONS[k] + "</svg>";
 const SECTIONS = [
   { id: "workout", name: "Workout", blurb: "Routines, sets, rest timer, history and records", live: true },
+  { id: "stretch", name: "Stretch", blurb: "Guided routines and a library of moves", live: true },
   { id: "me", name: "Me", blurb: "Profile and stats", live: true },
-  { id: "breathe", name: "Breathe", blurb: "Guided breathing", live: false,
-    plan: ["Paced breathing with a simple visual guide", "A few classic patterns, such as box breathing and 4-7-8", "A short log that feeds into Stats"] },
+  { id: "breathe", name: "Breathe", blurb: "A simple timer with a few patterns", live: true },
+  { id: "nutrition", name: "Nutrition", blurb: "Food, water, supplements and alcohol", live: true },
   { id: "meditate", name: "Meditate", blurb: "A quiet timer", live: false,
     plan: ["A quiet timer with a soft bell", "An optional daily Stoic reflection to sit with", "A session log that feeds into Stats"] },
   { id: "sleep", name: "Sleep", blurb: "A simple morning log", live: false,
@@ -1855,7 +2463,7 @@ function vStats() {
 /* ---------- Settings (whole app) and Workout options ---------- */
 function vWorkoutOpts() {
   const s = db.settings;
-  let h = vKit();
+  let h = "";
   h += '<div class="card"><div class="h3">Rest timer default</div><div class="chips">' + [45, 60, 90, 120, 150, 180, 240].map((v) => '<button class="chip' + (s.rest === v ? " on" : "") + '" data-act="setRest" data-v="' + v + '">' + clock(v) + "</button>").join("") + "</div>" +
     '<div class="muted" style="margin-top:6px">A typical plan uses 2–3 min around hard Yates sets and 45–60 s for posture work. Starter templates already set these per exercise (⏱ button).</div></div>';
   h += '<div class="card" style="padding:4px 14px">' +
@@ -1872,7 +2480,7 @@ function vWorkoutOpts() {
 /* =====================================================================
    RENDER
    ===================================================================== */
-const TITLES = { workout: "Workout", routines: "Routines", history: "History", exercises: "Exercises", options: "Options" };
+const TITLES = { workout: "Workout", routines: "Routines", history: "History", exercises: "Exercises", equipment: "Equipment", options: "Options" };
 function render() {
   const picking = !!(ui.picking || !meta.currentId || !ui.currentUnlocked);
   document.body.classList.toggle("setup-mode", picking);
@@ -1890,12 +2498,15 @@ function render() {
   document.body.dataset.sec = sec;
   let title, v;
   if (sec === "home") { title = "MOT Arete"; v = vHome; }
-  else if (inWorkout) { title = db.active && ui.tab === "workout" ? "Workout in progress" : TITLES[ui.tab]; v = { workout: vWorkout, routines: vRoutines, history: vHistory, exercises: vExercises, options: vWorkoutOpts }[ui.tab] || vWorkout; }
+  else if (inWorkout) { title = db.active && ui.tab === "workout" ? "Workout in progress" : TITLES[ui.tab]; v = { workout: vWorkout, routines: vRoutines, history: vHistory, exercises: vExercises, equipment: vEquipment, options: vWorkoutOpts }[ui.tab] || vWorkout; }
+  else if (sec === "stretch") { title = "Stretch"; v = vStretch; }
+  else if (sec === "breathe") { title = "Breathe"; v = vBreathe; }
+  else if (sec === "nutrition") { title = "Nutrition"; v = vNutrition; }
   else if (sec === "me") { title = "Me"; v = vMe; }
   else if (sec === "install") { title = "Add to Home Screen"; v = vInstall; }
   else if (sec === "backup") { title = "Back up"; v = vBackupHelp; }
   else if (sec === "settings") {
-    title = { details: "My Details", security: "Security", features: "Features" }[ui.setPage] || "Settings";
+    title = { details: "My Details", account: "Account", features: "Features" }[ui.setPage] || "Settings";
     v = vSettings;
   }
   else { title = (secOf(sec) || { name: "MOT Arete" }).name; v = () => vSoon(sec); }
@@ -1909,7 +2520,7 @@ function renderSheet() {
   const el = $("#sheet");
   if (!ui.sheet) { el.hidden = true; return; }
   const inner = $("#sheetInner"), top = inner.scrollTop;
-  inner.innerHTML = ui.sheet === "picker" ? sPicker() : ui.sheet === "builder" ? sBuilder() : ui.sheet === "tools" ? sTools() : sExDetail();
+  inner.innerHTML = ui.sheet === "picker" ? sPicker() : ui.sheet === "builder" ? sBuilder() : ui.sheet === "tools" ? sTools() : ui.sheet === "srun" ? sSrRun() : ui.sheet === "stdetail" ? sStDetail() : ui.sheet === "sbuilder" ? sSrBuilder() : sExDetail();
   el.hidden = false; inner.scrollTop = top;
 }
 async function showPersist() {
@@ -1983,14 +2594,14 @@ const A = {
   mkSave: (el) => {
     const mk = mkObj(el), name = (mk.name || "").trim(); if (!name) { toast("Type a name first"); return; }
     if (db.exercises.some((e) => e.name.toLowerCase() === name.toLowerCase())) { toast("That exercise already exists"); return; }
-    const ex = { id: "c-" + uid(), name, part: mk.part, type: mk.type, custom: true };
+    const ex = { id: "c-" + uid(), name, part: mk.part, type: mk.type, custom: true, needs: [] };
     update((d) => { d.exercises.push(ex); });
     if (el.dataset.scope === "pick") { ui.pick.mk = null; ui.pick.q = ""; ui.pick.sel.push(ex.id); renderSheet(); } else { ui.newEx = null; render(); }
     toast("Added " + name);
   },
   /* routines */
   newRoutine: () => openBuilder(null),
-  loadProg: () => { loadProgramme(); toast("Starter templates loaded: " + programmeRoutines().length + " routines"); ui.tab = "routines"; render(); },
+  loadProg: () => { loadProgramme(); toast("Starter routines reset to the plan (" + programmeRoutines().length + ")"); ui.tab = "routines"; ui.rtSeg = "lib"; render(); },
   editTpl: (el) => openBuilder(db.templates.find((x) => x.id === el.dataset.id)),
   dupTpl: (el) => { const tp = db.templates.find((x) => x.id === el.dataset.id); if (!tp) return; const c = clone(tp); c.id = uid(); c.name = tp.name + " (copy)"; c.exercises.forEach((we) => we.sets.forEach((s) => (s.id = uid()))); update((d) => { d.templates.push(c); }); toast("Copied"); render(); },
   delTpl: (el) => twoTap("deltpl" + el.dataset.id, () => { update((d) => { d.templates = d.templates.filter((x) => x.id !== el.dataset.id); }); render(); }),
@@ -2009,11 +2620,11 @@ const A = {
   rbKind: (el) => { const we = ui.rb.exercises[I(el, "e")]; we.kind = we.kind === "posture" ? "yates" : "posture"; renderSheet(); },
   /* history, week, body, BP */
     goWeek: () => { ui.sec = "me"; ui.stTab = "week"; ui.weekOff = 0; render(); window.scrollTo(0, 0); },
-  go: (el) => { closeSheet(); ui.arm = null; ui.more = null; ui.sec = el.dataset.v === "stats" ? "me" : el.dataset.v; ui.setPage = null; render(); window.scrollTo(0, 0); },
+  go: (el) => { stopBreatheQuiet(); closeSheet(); ui.arm = null; ui.more = null; ui.sec = el.dataset.v === "stats" ? "me" : el.dataset.v; ui.setPage = null; render(); window.scrollTo(0, 0); },
   home: () => {
     if (ui.sec === "settings" && ui.setPage) { ui.setPage = null; ui.secForm = {}; render(); window.scrollTo(0, 0); return; }
     if (ui.picking && ui.currentUnlocked && meta.currentId) { ui.picking = false; ui.adding = false; ui.unlockId = null; ui.sec = "home"; render(); window.scrollTo(0, 0); return; }
-    closeSheet(); ui.arm = null; ui.more = null; ui.sec = "home"; ui.setPage = null; render(); window.scrollTo(0, 0);
+    stopBreatheQuiet(); closeSheet(); ui.arm = null; ui.more = null; ui.sec = "home"; ui.setPage = null; render(); window.scrollTo(0, 0);
   },
   stTab: (el) => { ui.stTab = el.dataset.v; ui.arm = null; render(); },
   weekNav: (el) => { ui.weekOff = Math.max(0, (ui.weekOff || 0) + I(el, "v")); render(); },
@@ -2051,13 +2662,13 @@ const A = {
   /* profile, security, features */
   createProfile: () => { createProfileFromForm(false); },
   importForNew: () => { createProfileFromForm(true); },
-  addProfile: () => { ui.adding = true; ui.unlockId = null; ui.picker = { name: "", dob: "", stay: true, admin: "", admin2: "" }; render(); },
-  pickUnlock: (el) => { ui.unlockId = el.dataset.id; ui.adding = false; ui.picker = Object.assign({}, ui.picker, { code: "", dob: "", stay: true }); render(); },
+  addProfile: () => { ui.adding = true; ui.unlockId = null; ui.picker = { first: "", last: "", pin: "", stay: true }; render(); },
+  pickUnlock: (el) => { ui.unlockId = el.dataset.id; ui.adding = false; ui.picker = Object.assign({}, ui.picker, { code: "", stay: true }); render(); },
   pickCancel: () => { ui.adding = false; ui.unlockId = null; if (ui.currentUnlocked && meta.currentId) { ui.picking = false; ui.sec = "home"; } render(); },
   pickerBack: () => { ui.picking = false; ui.adding = false; ui.unlockId = null; ui.sec = "home"; render(); },
   unlockGo: () => {
     const f = ui.picker || {};
-    const entered = f.code || f.dob || "";
+    const entered = f.code || "";
     openProfile(ui.unlockId, entered, f.stay !== false);
   },
   switchProfile: () => { if (db && meta.currentId) save(); ui.picking = true; ui.adding = false; ui.unlockId = null; ui.setPage = null; render(); window.scrollTo(0, 0); },
@@ -2098,21 +2709,22 @@ const A = {
     const f = ui.secForm || {};
     (async () => {
       const ok = await verifyProfileCode(db, f.current);
-      if (!ok) return toast("The current date of birth or code does not match");
+      if (!ok) return toast("The current PIN does not match");
       const a = only6(f.next), b = only6(f.next2);
-      if (!a) return toast("Choose a new 6-digit code");
-      if (a !== b) return toast("The new code and its confirmation do not match");
+      if (!a) return toast("Choose a new 6-digit PIN");
+      if (a !== b) return toast("The new PIN and its confirmation do not match");
       const rec = await makePinRecord(a);
       update((d) => { d.profile = d.profile || defaultProfile(); d.profile.pin = rec; });
       ui.secForm = {};
-      toast("Profile code changed. The digits are not stored.");
+      toast("PIN changed. The digits are not stored.");
       render();
     })();
   },
   resetCode: () => {
     const f = ui.secForm || {};
     (async () => {
-      if (!meta.adminPin || !meta.adminPin.hash) return toast("No device admin PIN is set on this device");
+      if (!meta.adminPin || !meta.adminPin.hash) return toast("Set the admin PIN first (below)");
+      if (!db.profile || !db.profile.dob) return toast("Add a date of birth under Me › Profile first");
       const pin = only6(f.admin);
       if (!pin || !(await verifyHash(meta.adminPin, pin))) return toast("That device admin PIN does not match");
       update((d) => { d.profile = d.profile || defaultProfile(); d.profile.pin = null; });
@@ -2124,16 +2736,15 @@ const A = {
   changeAdmin: () => {
     const f = ui.secForm || {};
     (async () => {
-      if (!meta.adminPin || !meta.adminPin.hash) return toast("No device admin PIN is set on this device");
-      const cur = only6(f.adminCur);
-      if (!cur || !(await verifyHash(meta.adminPin, cur))) return toast("The current admin PIN does not match");
+      const had = !!(meta.adminPin && meta.adminPin.hash);
+      if (had) { const cur = only6(f.adminCur); if (!cur || !(await verifyHash(meta.adminPin, cur))) return toast("The current admin PIN does not match"); }
       const a = only6(f.adminNew), b = only6(f.adminNew2);
       if (!a) return toast("Choose a new 6-digit admin PIN");
       if (a !== b) return toast("The new admin PIN and its confirmation do not match");
       meta.adminPin = await makePinRecord(a);
       saveMeta();
       ui.secForm = {};
-      toast("Device admin PIN changed. The digits are not stored.");
+      toast("Admin PIN saved. The digits are not stored.");
       render();
     })();
   },
@@ -2141,23 +2752,19 @@ const A = {
 
   /* kit */
   kitNew: () => { ui.kitEdit = { id: uid(), name: "", notes: "", kind: "attachment", exIds: [] }; render(); },
-  kitEdit: (el) => { const k = (db.kit || []).find((x) => x.id === el.dataset.id); if (k) { ui.kitEdit = clone(k); render(); } },
+  kitEdit: (el) => { const k = (db.kit || []).find((x) => x.id === el.dataset.id); if (k) { ui.kitEdit = clone(k); ui.kitEdit.exIds = db.exercises.filter((e) => (e.needs || []).includes(k.id)).map((e) => e.id); render(); } },
   kitCancel: () => { ui.kitEdit = null; render(); },
   kitSave: () => {
     const k = ui.kitEdit; if (!k || !(k.name || "").trim()) { toast("Give the item a name"); return; }
     k.name = k.name.trim(); k.notes = (k.notes || "").trim(); k.exIds = k.exIds || [];
-    update((d) => { d.kit = d.kit || []; const i = d.kit.findIndex((x) => x.id === k.id); if (i >= 0) d.kit[i] = k; else d.kit.push(k); });
-    ui.kitEdit = null; toast("Kit saved"); render();
-  },
-  kitDel: (el) => twoTap("delkit" + el.dataset.id, () => { update((d) => { d.kit = (d.kit || []).filter((x) => x.id !== el.dataset.id); }); render(); }),
-  kitSuggest: () => {
-    ensureProgExercises();
     update((d) => {
-      d.kit = d.kit || [];
-      suggestedKit().forEach((s) => { if (!d.kit.some((k) => k.id === s.id)) d.kit.push(clone(s)); });
+      d.kit = d.kit || []; const i = d.kit.findIndex((x) => x.id === k.id);
+      if (i >= 0) { k.custom = d.kit[i].custom; d.kit[i] = k; } else { k.custom = true; d.kit.push(k); d.my.equipment[k.id] = true; }
+      d.exercises.forEach((e) => { e.needs = e.needs || []; const has = e.needs.includes(k.id), want = k.exIds.includes(e.id); if (want && !has) e.needs.push(k.id); if (!want && has) e.needs = e.needs.filter((n) => n !== k.id); });
     });
-    toast("Example kit added — edit or remove any item"); render();
+    ui.kitEdit = null; toast("Equipment saved"); render();
   },
+  kitDel: (el) => twoTap("delkit" + el.dataset.id, () => { const id = el.dataset.id; update((d) => { d.kit = (d.kit || []).filter((x) => x.id !== id); d.exercises.forEach((e) => { e.needs = (e.needs || []).filter((n) => n !== id); }); (d.stretches || []).forEach((e) => { e.needs = (e.needs || []).filter((n) => n !== id); }); delete d.my.equipment[id]; }); ui.kitEdit = null; render(); }),
   kitUnlink: (el) => { if (!ui.kitEdit) return; ui.kitEdit.exIds = (ui.kitEdit.exIds || []).filter((id) => id !== el.dataset.id); render(); },
   kitPickEx: () => { ui.pick = { q: "", part: "All", sel: (ui.kitEdit && ui.kitEdit.exIds) ? ui.kitEdit.exIds.slice() : [], target: "kit", mk: { name: "", part: "Other", type: "weight" } }; ui.sheet = "picker"; render(); },
   /* settings */
@@ -2175,6 +2782,7 @@ const A = {
   checkUpdate: async () => { try { const r = await navigator.serviceWorker.getRegistration(); if (r) await r.update(); toast("Checked. Any update loads next time you open the app."); } catch (e) { toast("Offline: try again with signal"); } },
   wipe: () => twoTap("wipe", () => { wipeAllLocal().then(() => { toast("All data deleted"); render(); }); }),
 };
+Object.assign(A, A4);
 const mkObj = (el) => (el.dataset.scope === "pick" ? ui.pick.mk : ui.newEx);
 /* Add the ticked exercises from the picker to the workout or the routine being built. */
 function pickCommit(asSS) {
@@ -2218,8 +2826,8 @@ const IN = {
     else d.settings[k] = el.value;
   }); },
   toolsW: (el) => { ui.tools.w = el.value; const pos = el.selectionStart; renderSheet(); const n = document.querySelector('[data-in="toolsW"]'); if (n) { n.focus(); try { n.setSelectionRange(pos, pos); } catch (e) { /* ignore */ } } },
-  exQ: (el) => { ui.exQ = el.value; $("#exListBox").innerHTML = exRows(exList(ui.exQ, ui.exPart), useCounts()); },
-  pickQ: (el) => { ui.pick.q = el.value; $("#pickList").innerHTML = pickRows(exList(ui.pick.q, ui.pick.part), useCounts()); },
+  exQ: (el) => { ui.exQ = el.value; const eq = F("ex").eq; $("#exListBox").innerHTML = exRows(exList(ui.exQ, ui.exPart, eq), useCounts(), exHidden(ui.exQ, ui.exPart, eq)); },
+  pickQ: (el) => { ui.pick.q = el.value; $("#pickList").innerHTML = pickRows(exList(ui.pick.q, ui.pick.part, ui.pick.eq, ui.pick.target === "kit"), useCounts()); },
   mk: (el) => { mkObj(el)[el.dataset.k] = el.value; },
   paste: (el) => { ui.paste = el.value; },
   setup: (el) => { ui.setup = ui.setup || {}; ui.setup[el.dataset.k] = el.dataset.k === "loadProg" ? el.checked : el.value; },
@@ -2242,7 +2850,7 @@ const IN = {
       if (k === "dob") {
         const iso = parseDob(raw);
         if (iso) d.profile.dob = iso;
-      } else if (["height", "weight", "waist", "rhr"].includes(k)) d.profile[k] = num(raw);
+      } else if (["height", "weight", "goalWeight", "waist", "rhr"].includes(k)) d.profile[k] = num(raw);
       else d.profile[k] = raw;
       if (k === "name") d.settings.displayName = String(raw || "").trim();
     });
@@ -2257,6 +2865,374 @@ const IN = {
     update((d) => { d.settings.features = d.settings.features || defaultFeatures(); d.settings.features[k] = n; });
   }
 };
+
+Object.assign(IN, IN4);
+
+/* ==== NUTRITION BEGIN ==== */
+/* =====================================================================
+   NUTRITION (v1.3.0), plus the Medication list on Me › Profile.
+   Everything is per profile and stays on this device. There is no food
+   database: you type what you ate (or re-add a recent item).
+   db.nutrition = { targets, supplements[], days{ "YYYY-MM-DD": {food[], water,
+   caffeine, notes, supps{}} }, alcohol[], treats[] }   db.medication = []
+   ===================================================================== */
+const NUT_TIMINGS = ["Morning", "With breakfast", "With lunch", "With dinner", "Afternoon", "Evening", "Bedtime", "As needed"];
+const NUT_MEALS = ["Breakfast", "Lunch", "Dinner", "Snack"];
+const ALC_PRESETS = [
+  { k: "pint", short: "Pint 4%", name: "Pint of beer (4%)", ml: 568, abv: 4 },
+  { k: "bottle", short: "Bottle 5%", name: "Bottle of beer (5%)", ml: 330, abv: 5 },
+  { k: "wine-s", short: "Wine 125 ml", name: "Wine, small (125 ml, 12%)", ml: 125, abv: 12 },
+  { k: "wine-m", short: "Wine 175 ml", name: "Wine, medium (175 ml, 12%)", ml: 175, abv: 12 },
+  { k: "wine-l", short: "Wine 250 ml", name: "Wine, large (250 ml, 12%)", ml: 250, abv: 12 },
+  { k: "spirit", short: "Spirit 25 ml", name: "Spirit, single (25 ml, 40%)", ml: 25, abv: 40 }
+];
+const CAFF_PRESETS = [["Coffee", 80], ["Espresso", 65], ["Tea", 40], ["Energy drink", 80]];
+const SUPP_QUICK = ["Creatine", "Vitamin D", "Omega-3", "Magnesium", "Multivitamin", "Protein shake"];
+const ALC_GUIDE = 14, CAFF_GUIDE = 400;
+
+function defaultNutrition() {
+  return { targets: { kcal: null, protein: null, carbs: null, fat: null, fibre: null, water: null }, supplements: [], days: {}, alcohol: [], treats: [] };
+}
+function nutMigrate(j) {
+  const n = (j.nutrition && typeof j.nutrition === "object" && !Array.isArray(j.nutrition)) ? j.nutrition : {};
+  const d = Object.assign(defaultNutrition(), n);
+  d.targets = Object.assign(defaultNutrition().targets, n.targets || {});
+  ["supplements", "alcohol", "treats"].forEach((k) => { if (!Array.isArray(d[k])) d[k] = []; });
+  if (!d.days || typeof d.days !== "object" || Array.isArray(d.days)) d.days = {};
+  j.nutrition = d;
+  if (!Array.isArray(j.medication)) j.medication = [];
+}
+function nutMerge(d, j) {
+  nutMigrate(d);
+  const jn = (j && j.nutrition) || {};
+  const mergeIn = (a, b) => { const m = new Map((a || []).map((x) => [x.id, x])); (b || []).forEach((x) => { if (!m.has(x.id)) m.set(x.id, x); }); return Array.from(m.values()); };
+  d.nutrition.supplements = mergeIn(d.nutrition.supplements, jn.supplements);
+  d.nutrition.alcohol = mergeIn(d.nutrition.alcohol, jn.alcohol);
+  d.nutrition.treats = mergeIn(d.nutrition.treats, jn.treats);
+  Object.keys(jn.days || {}).forEach((k) => {
+    const a = d.nutrition.days[k], b = jn.days[k];
+    if (!a) { d.nutrition.days[k] = b; return; }
+    a.food = mergeIn(a.food, b.food); a.supps = Object.assign({}, b.supps || {}, a.supps || {});
+    a.water = Math.max(a.water || 0, b.water || 0); a.caffeine = Math.max(a.caffeine || 0, b.caffeine || 0);
+    if (!a.notes) a.notes = b.notes || "";
+  });
+  Object.keys(jn.targets || {}).forEach((k) => { if (d.nutrition.targets[k] == null && jn.targets[k] != null) d.nutrition.targets[k] = jn.targets[k]; });
+  d.medication = mergeIn(d.medication, j && j.medication);
+}
+
+/* ---------- small helpers ---------- */
+const nToday = () => isoDay(Date.now());
+const nDayId = () => ui.nDay || nToday();
+const addDaysIso = (iso, n) => isoDay(dayT(iso) + n * 864e5);
+const nR = (n) => Math.round(n || 0);
+const nDayGet = (iso) => (db.nutrition.days || {})[iso] || null;
+function nDayMk(iso) { const o = db.nutrition.days; return o[iso] || (o[iso] = { food: [], water: 0, caffeine: 0, notes: "", supps: {} }); }
+function nDayLabel(iso) { const t = nToday(); return iso === t ? "Today" : iso === addDaysIso(t, -1) ? "Yesterday" : fmtD(dayT(iso)); }
+function nTotals(iso) {
+  const d = nDayGet(iso), t = { kcal: 0, p: 0, c: 0, f: 0, fi: 0 };
+  ((d && d.food) || []).forEach((e) => { t.kcal += e.kcal || 0; t.p += e.p || 0; t.c += e.c || 0; t.f += e.f || 0; t.fi += e.fi || 0; });
+  return t;
+}
+function nForm() { return ui.nf || (ui.nf = { meal: "Breakfast", adate: "", tdate: "", stime: "Morning" }); }
+function nWeekDays() {
+  const t0 = isoDay(monday(Date.now())), today = nToday(), out = [];
+  for (let i = 0; i < 7; i++) { const iso = addDaysIso(t0, i); if (iso <= today) out.push(iso); }
+  return out;
+}
+const nBar = (got, tgt) => '<div class="srbar"><div style="width:' + (tgt ? Math.max(0, Math.min(100, Math.round((got / tgt) * 100))) : 0) + '%"></div></div>';
+
+/* ---------- targets: suggested from the profile, editable ---------- */
+const NUT_ACT = { sedentary: 1.2, light: 1.375, moderate: 1.55, active: 1.725, very: 1.9 };
+function nutSuggest() {
+  const p = db.profile || {}, bw = (db.body || []).filter((e) => e.weight != null).sort((a, b) => a.date.localeCompare(b.date)), lw = bw[bw.length - 1];
+  const W = lw ? lw.weight : p.weight;
+  if (!W) return null;
+  const age = ageYears(p.dob), H = p.height, full = age != null && !!H;
+  const act = NUT_ACT[p.activity] || 1.4, goal = p.goal || "";
+  const bmr = full ? 10 * W + 6.25 * H - 5 * age - 78 : 22 * W;
+  const tdee = bmr * act, adj = goal === "fat-loss" ? 0.8 : goal === "strength" ? 1.05 : 1;
+  const kcal = Math.round((tdee * adj) / 50) * 50;
+  const refW = goal === "fat-loss" && p.goalWeight ? Math.min(p.goalWeight, W) : W;
+  const gkg = goal === "strength" ? 1.8 : goal === "fat-loss" || goal === "longevity" ? 1.6 : 1.4;
+  const protein = Math.round((refW * gkg) / 5) * 5;
+  const fat = Math.round((kcal * (goal === "fat-loss" ? 0.25 : 0.3)) / 9);
+  const carbs = Math.round(Math.max(0, (kcal - protein * 4 - fat * 9) / 4) / 5) * 5;
+  const fibre = Math.max(25, Math.round((14 * kcal) / 1000));
+  const water = Math.round(Math.max(2000, Math.min(3500, W * 30)) / 100) * 100;
+  return { kcal, protein, carbs, fat, fibre, water, W, bmr: Math.round(bmr), tdee: Math.round(tdee), act, adj, refW, gkg, goal, full, age, H, actKnown: !!NUT_ACT[p.activity] };
+}
+function nutTargets() {
+  const s = nutSuggest() || {}, t = db.nutrition.targets || {}, out = {};
+  ["kcal", "protein", "carbs", "fat", "fibre", "water"].forEach((k) => { out[k] = t[k] != null ? t[k] : (s[k] != null ? s[k] : null); });
+  return out;
+}
+function nutExplain(s) {
+  if (!s) return '<div class="muted">Add your weight under Me › Profile and a suggestion appears here. You can also type your own targets below.</div>';
+  const goalName = { "fat-loss": "fat loss", strength: "strength", longevity: "longevity" }[s.goal] || "no goal set";
+  let h = '<ul class="nut-why">';
+  h += "<li><b>Energy:</b> " + (s.full ? "resting need from the Mifflin-St Jeor equation (weight " + fN(s.W) + " kg, height " + fN(s.H) + " cm, age " + s.age + ", with a sex-neutral midpoint because the profile has no sex field) = " + s.bmr + " kcal" : "no height or date of birth yet, so resting need is a rough 22 kcal per kg = " + s.bmr + " kcal") +
+    ", times " + s.act + (s.actKnown ? " for your activity level" : " (a light default, as no activity level is set)") + " = " + s.tdee + " kcal to maintain.</li>";
+  h += "<li><b>Goal (" + goalName + "):</b> " + (s.adj < 1 ? "about 20% below maintenance" : s.adj > 1 ? "about 5% above maintenance" : "at maintenance") + " = <b>" + s.kcal + " kcal</b>, rounded to 50.</li>";
+  h += "<li><b>Protein:</b> " + s.gkg + " g per kg of " + (s.refW !== s.W ? "your goal weight (" + fN(s.refW) + " kg)" : "your weight (" + fN(s.refW) + " kg)") + " = <b>" + s.protein + " g</b>.</li>";
+  h += "<li><b>Fat:</b> " + (s.goal === "fat-loss" ? "25" : "30") + "% of calories = <b>" + s.fat + " g</b>. <b>Carbs:</b> whatever calories are left = <b>" + s.carbs + " g</b>.</li>";
+  h += "<li><b>Fibre:</b> 14 g per 1,000 kcal, at least 25 g = <b>" + s.fibre + " g</b>. <b>Water:</b> 30 ml per kg, kept between 2,000 and 3,500 ml = <b>" + s.water + " ml</b>.</li></ul>";
+  h += '<div class="muted">These are estimates for your own record keeping, not medical advice. Type your own number in any box below to override it.</div>';
+  return h;
+}
+
+/* ---------- views ---------- */
+function nDayNav() {
+  const d = nDayId(), t = nToday();
+  return '<div class="dnav"><button class="btn sm" data-act="nDay" data-v="-1" aria-label="Previous day">‹</button><div class="grow dnav-l"><b>' + nDayLabel(d) + '</b><div class="muted">' + fmtD(dayT(d)) + "</div></div>" +
+    '<button class="btn sm" data-act="nDay" data-v="1" aria-label="Next day"' + (d >= t ? " disabled" : "") + ">›</button></div>";
+}
+function vNutrition() {
+  const seg = ui.nSeg || "today";
+  const tabs = [["today", "Today"], ["supps", "Supplements"], ["alcohol", "Alcohol"], ["treats", "Cheats &amp; Treats"], ["targets", "Targets"]];
+  let h = '<div class="nsub">' + tabs.map(([v, l]) => '<button class="chip' + (seg === v ? " on" : "") + '" data-act="seg" data-k="nSeg" data-v="' + v + '">' + l + "</button>").join("") + "</div>";
+  h += seg === "supps" ? vNutSupps() : seg === "alcohol" ? vNutAlcohol() : seg === "treats" ? vNutTreats() : seg === "targets" ? vNutTargets() : vNutToday();
+  return h;
+}
+function nMacro(label, got, tgt, unit) {
+  return '<div class="nm"><div class="nm-h"><b>' + label + "</b><span>" + nR(got) + (tgt ? " / " + nR(tgt) : "") + " " + unit + "</span></div>" + nBar(got, tgt) + "</div>";
+}
+function nRecent(q) {
+  const days = Object.keys(db.nutrition.days || {}).sort().reverse(), seen = new Map();
+  days.forEach((iso) => { ((db.nutrition.days[iso].food) || []).slice().reverse().forEach((e) => { const k = String(e.name || "").trim().toLowerCase(); if (k && !seen.has(k)) seen.set(k, e); }); });
+  let l = Array.from(seen.entries()).map(([k, e]) => Object.assign({ key: k }, e));
+  q = String(q || "").trim().toLowerCase();
+  if (q) l = l.filter((e) => e.key.includes(q));
+  return l.slice(0, q ? 12 : 6);
+}
+function nRecentRows() {
+  const l = nRecent(ui.nq);
+  if (!l.length) return '<div class="muted" style="padding:8px 2px">' + (ui.nq ? "No recent item matches. Type it in above." : "Nothing logged yet. Items you add appear here to add again with one tap.") + "</div>";
+  return l.map((e) => '<button class="list-item" data-act="nRecentAdd" data-key="' + esc(e.key) + '"><span class="grow"><b>' + esc(e.name) + '</b><br><span class="muted">' + nR(e.kcal) + " kcal · P " + nR(e.p) + " · C " + nR(e.c) + " · F " + nR(e.f) + (e.fi ? " · Fibre " + nR(e.fi) : "") + '</span></span><span class="nplus">+</span></button>').join("");
+}
+function vNutToday() {
+  const iso = nDayId(), d = nDayGet(iso) || { food: [], water: 0, caffeine: 0, notes: "", supps: {} }, T = nTotals(iso), tg = nutTargets(), f = nForm();
+  let h = nDayNav();
+  h += '<div class="card"><div class="row"><div class="grow"><div class="muted">Calories</div><div class="n-big"><b>' + nR(T.kcal).toLocaleString("en-GB") + "</b>" + (tg.kcal ? " <small>/ " + nR(tg.kcal).toLocaleString("en-GB") + " kcal</small>" : " <small>kcal</small>") + "</div></div>" +
+    (tg.kcal ? '<div class="n-left">' + (T.kcal <= tg.kcal ? nR(tg.kcal - T.kcal).toLocaleString("en-GB") + " left" : nR(T.kcal - tg.kcal).toLocaleString("en-GB") + " over") + "</div>" : "") + "</div>" + nBar(T.kcal, tg.kcal);
+  h += nMacro("Protein", T.p, tg.protein, "g") + nMacro("Carbs", T.c, tg.carbs, "g") + nMacro("Fat", T.f, tg.fat, "g") + nMacro("Fibre", T.fi, tg.fibre, "g");
+  h += "</div>";
+  /* water + caffeine */
+  h += '<div class="card"><div class="row"><div class="h3 grow" style="margin:0">Water</div><span class="muted">' + nR(d.water) + (tg.water ? " / " + nR(tg.water) : "") + " ml</span></div>" + nBar(d.water || 0, tg.water) +
+    '<div class="row" style="margin-top:8px"><button class="btn sm grow" data-act="nWater" data-v="250">+250 ml</button><button class="btn sm grow" data-act="nWater" data-v="500">+500 ml</button><button class="btn sm" data-act="nWater" data-v="-250" aria-label="Remove 250 ml">−</button></div></div>';
+  h += '<div class="card"><div class="row"><div class="h3 grow" style="margin:0">Caffeine</div><span class="muted">' + nR(d.caffeine) + " / " + CAFF_GUIDE + ' mg</span></div>' + nBar(d.caffeine || 0, CAFF_GUIDE) +
+    '<div class="row" style="margin-top:8px">' + CAFF_PRESETS.map(([n, mg]) => '<button class="btn sm grow" data-act="nCaff" data-v="' + mg + '">' + n + " +" + mg + "</button>").join("") + '<button class="btn sm" data-act="nCaff" data-v="clear" aria-label="Clear caffeine">Clear</button></div>' +
+    '<div class="muted" style="margin-top:6px">Rough mg per cup. About 400 mg a day is the usual upper guide for adults.</div></div>';
+  /* add food */
+  h += '<div class="card"><div class="h3">Add food</div>' +
+    '<input class="f" data-in="nf" data-k="name" value="' + esc(f.name || "") + '" placeholder="What did you eat?" aria-label="Food name" autocomplete="off">' +
+    '<div class="ngrid">' + [["kcal", "kcal"], ["p", "Protein g"], ["c", "Carbs g"], ["f", "Fat g"], ["fi", "Fibre g"]].map(([k, ph]) => '<input class="f" inputmode="decimal" data-in="nf" data-k="' + k + '" value="' + esc(f[k] || "") + '" placeholder="' + ph + '" aria-label="' + ph + '">').join("") +
+    '<select class="f" data-in="nf" data-k="meal" aria-label="Meal">' + NUT_MEALS.map((m) => '<option' + (f.meal === m ? " selected" : "") + ">" + m + "</option>").join("") + "</select></div>" +
+    '<button class="btn pri block" data-act="nFoodAdd">Add to ' + nDayLabel(iso).toLowerCase() + "</button></div>";
+  h += '<div class="card"><div class="h3">Recent items</div><input class="f" type="search" data-in="nq" value="' + esc(ui.nq || "") + '" placeholder="Search recent items" aria-label="Search recent items"><div id="nRecent" style="margin-top:6px">' + nRecentRows() + "</div></div>";
+  /* log */
+  h += '<div class="card"><div class="h3">Log</div>';
+  if (!d.food.length) h += '<div class="muted">Nothing logged for this day yet.</div>';
+  NUT_MEALS.forEach((m) => {
+    const l = d.food.filter((e) => (e.meal || "Snack") === m);
+    if (!l.length) return;
+    h += '<div class="muted" style="font-weight:900;margin:8px 0 2px;text-transform:uppercase;letter-spacing:.06em">' + m + " · " + nR(l.reduce((a, e) => a + (e.kcal || 0), 0)) + " kcal</div>";
+    l.forEach((e) => { h += '<div class="row nrow"><div class="grow"><b>' + esc(e.name) + '</b><div class="muted">' + nR(e.kcal) + " kcal · P " + nR(e.p) + " · C " + nR(e.c) + " · F " + nR(e.f) + (e.fi ? " · Fibre " + nR(e.fi) : "") + '</div></div><button class="btn sm bad' + (armed("nfd" + e.id) ? " armed" : "") + '" data-act="nFoodDel" data-id="' + e.id + '" aria-label="Delete">' + (armed("nfd" + e.id) ? "Delete?" : "×") + "</button></div>"; });
+  });
+  h += "</div>";
+  const sp = db.nutrition.supplements, taken = sp.filter((s) => (d.supps || {})[s.id]).length;
+  h += '<div class="card"><div class="row"><div class="grow"><b>Supplements</b><div class="muted">' + (sp.length ? taken + " of " + sp.length + " ticked for this day" : "None in My Supplements yet") + '</div></div><button class="btn sm" data-act="seg" data-k="nSeg" data-v="supps">Open ›</button></div></div>';
+  h += '<div class="card"><div class="h3">Notes</div><textarea class="f ntext" data-in="nnote" placeholder="Anything worth remembering about today: appetite, hunger, how you felt" aria-label="Notes for this day">' + esc(d.notes || "") + "</textarea></div>";
+  return h;
+}
+function timingSelect(val, attrs) {
+  return '<select class="f" ' + attrs + '><option value="">Timing</option>' + NUT_TIMINGS.map((t) => '<option' + (val === t ? " selected" : "") + ">" + t + "</option>").join("") + "</select>";
+}
+function vNutSupps() {
+  const iso = nDayId(), d = nDayGet(iso) || { supps: {} }, sp = db.nutrition.supplements.slice().sort((a, b) => NUT_TIMINGS.indexOf(a.timing) - NUT_TIMINGS.indexOf(b.timing)), f = nForm();
+  const days = nWeekDays(), ticks = days.reduce((a, k) => a + sp.filter((s) => ((nDayGet(k) || {}).supps || {})[s.id]).length, 0), poss = days.length * sp.length;
+  let h = nDayNav();
+  h += '<div class="card"><div class="row"><div class="h3 grow" style="margin:0">My Supplements</div><span class="muted">' + sp.filter((s) => (d.supps || {})[s.id]).length + " of " + sp.length + "</span></div>";
+  if (!sp.length) h += '<div class="muted" style="margin-top:6px">No supplements yet. Add yours below, or tap a suggestion.</div>';
+  sp.forEach((s) => {
+    const on = !!(d.supps || {})[s.id];
+    h += '<button class="list-item' + (on ? " sel" : "") + '" data-act="nSuppTick" data-id="' + s.id + '" aria-pressed="' + on + '"><span class="chk">' + (on ? "✓" : "") + '</span><span class="grow"><b>' + esc(s.name) + '</b><br><span class="muted">' + esc([s.dose, s.timing].filter(Boolean).join(" · ") || "No dose or timing set") + "</span></span></button>";
+  });
+  if (sp.length) h += '<div class="muted" style="margin-top:8px">This week: ' + ticks + " of " + poss + " ticked so far.</div>";
+  h += "</div>";
+  h += '<div class="card"><div class="h3">Add a supplement</div><input class="f" data-in="nf" data-k="sname" value="' + esc(f.sname || "") + '" placeholder="Name" aria-label="Supplement name" autocomplete="off">' +
+    '<div class="ngrid2"><input class="f" data-in="nf" data-k="sdose" value="' + esc(f.sdose || "") + '" placeholder="Dose, e.g. 5 g" aria-label="Dose" autocomplete="off">' + timingSelect(f.stime, 'data-in="nf" data-k="stime" aria-label="Timing"') + "</div>" +
+    '<button class="btn pri block" data-act="nSuppAdd">Add supplement</button><div class="chips" style="margin-top:8px">' + SUPP_QUICK.map((n) => '<button class="chip" data-act="nSuppQuick" data-v="' + n + '">+ ' + n + "</button>").join("") + "</div></div>";
+  if (sp.length) {
+    h += '<div class="card"><div class="h3">Edit or remove</div>';
+    db.nutrition.supplements.forEach((s) => {
+      h += '<div class="nedit"><input class="f" data-in="supp" data-id="' + s.id + '" data-k="name" value="' + esc(s.name) + '" aria-label="Name"><div class="ngrid2"><input class="f" data-in="supp" data-id="' + s.id + '" data-k="dose" value="' + esc(s.dose || "") + '" placeholder="Dose" aria-label="Dose">' +
+        timingSelect(s.timing, 'data-in="supp" data-id="' + s.id + '" data-k="timing" aria-label="Timing"') + '</div><button class="btn sm bad block' + (armed("sd" + s.id) ? " armed" : "") + '" data-act="nSuppDel" data-id="' + s.id + '">' + (armed("sd" + s.id) ? "Tap again to remove" : "Remove") + "</button></div>";
+    });
+    h += "</div>";
+  }
+  h += '<div class="muted" style="margin:0 4px 8px">Supplements only. Prescribed medication goes in Me › Profile.</div>';
+  return h;
+}
+function alcUnits(ml, abv, qty) { return Math.round((ml * abv * (qty || 1)) / 100) / 10; }   // ml × abv% ÷ 1000, one decimal
+function nutWeek() {
+  const days = nWeekDays(), t0 = days[0], N = db.nutrition;
+  const logged = days.filter((k) => nTotals(k).kcal > 0);
+  const avg = (key) => (logged.length ? logged.reduce((a, k) => a + nTotals(k)[key], 0) / logged.length : null);
+  const al = N.alcohol.filter((e) => e.date >= t0 && e.date <= days[days.length - 1]);
+  const units = Math.round(al.reduce((a, e) => a + (e.units || 0), 0) * 10) / 10;
+  const drinkDays = new Set(al.filter((e) => (e.units || 0) > 0).map((e) => e.date)).size;
+  const tr = N.treats.filter((e) => e.date >= t0 && e.date <= days[days.length - 1]);
+  return { days, logged: logged.length, kcal: avg("kcal"), protein: avg("p"), units, elapsed: days.length, afDays: days.length - drinkDays, al, tr, treatN: tr.length, treatKcal: tr.reduce((a, e) => a + (e.kcal || 0), 0) };
+}
+function vNutAlcohol() {
+  const N = db.nutrition, W = nutWeek(), f = nForm(), date = f.adate || nToday();
+  const left = Math.round((ALC_GUIDE - W.units) * 10) / 10;
+  let h = '<div class="card"><div class="row"><div class="h3 grow" style="margin:0">This week</div><span class="muted">from ' + fmtD(dayT(W.days[0])) + "</span></div>" +
+    '<div class="snap-row"><span class="snap-l">Units</span><span class="snap-v"><b>' + fN(W.units) + "</b> <small>/ " + ALC_GUIDE + " units</small></span></div>" + nBar(W.units, ALC_GUIDE) +
+    '<div class="muted snap-s">' + (left >= 0 ? fN(left) + " units left under the UK guide of " + ALC_GUIDE + " a week." : "Over the UK guide by " + fN(-left) + " units.") + "</div>" +
+    '<div class="snap-row"><span class="snap-l">Alcohol-free days</span><span class="snap-v"><b>' + W.afDays + "</b> <small>of " + W.elapsed + " so far</small></span></div>" +
+    '<div class="muted snap-s">A day counts as alcohol-free when no drink is logged on it. The guide is to spread any drinking over three or more days, with several drink-free days.</div></div>';
+  h += '<div class="card"><div class="h3">Add a drink</div><label class="muted" style="display:block">Date<input class="f" type="date" data-in="nf" data-k="adate" value="' + date + '" max="' + nToday() + '"></label><div class="chips" style="margin-top:8px;flex-wrap:wrap">' +
+    ALC_PRESETS.map((p) => '<button class="chip" data-act="nAlcPreset" data-v="' + p.k + '">' + p.short + " · " + fN(alcUnits(p.ml, p.abv, 1)) + "u</button>").join("") + "</div>" +
+    '<div class="h3" style="margin-top:12px;font-size:15px">Something else</div><input class="f" data-in="nf" data-k="aname" value="' + esc(f.aname || "") + '" placeholder="Drink (optional)" aria-label="Drink name" autocomplete="off">' +
+    '<div class="ngrid3"><input class="f" inputmode="decimal" data-in="nf" data-k="aml" value="' + esc(f.aml || "") + '" placeholder="ml" aria-label="Volume in ml"><input class="f" inputmode="decimal" data-in="nf" data-k="aabv" value="' + esc(f.aabv || "") + '" placeholder="ABV %" aria-label="ABV percent"><input class="f" inputmode="numeric" data-in="nf" data-k="aqty" value="' + esc(f.aqty || "1") + '" placeholder="How many" aria-label="How many"></div>' +
+    '<div class="muted" style="margin:4px 0 8px">Units = ml × ABV ÷ 1000 · <b id="alcPrev">' + alcPrevText() + '</b></div><button class="btn pri block" data-act="nAlcAdd">Add drink</button></div>';
+  h += '<div class="card"><div class="h3">Drinks this week and last</div>';
+  const cut = addDaysIso(W.days[0], -7), l = N.alcohol.filter((e) => e.date >= cut).sort((a, b) => (b.date + (b.t || 0)).localeCompare(a.date + (a.t || 0)));
+  if (!l.length) h += '<div class="muted">No drinks logged. That is an alcohol-free stretch.</div>';
+  l.forEach((e) => { h += '<div class="row nrow"><div class="grow"><b>' + esc(e.name || "Drink") + (e.qty > 1 ? " × " + e.qty : "") + '</b><div class="muted">' + fmtD(dayT(e.date)) + " · " + fN(e.units) + ' units</div></div><button class="btn sm bad' + (armed("ad" + e.id) ? " armed" : "") + '" data-act="nAlcDel" data-id="' + e.id + '" aria-label="Delete">' + (armed("ad" + e.id) ? "Delete?" : "×") + "</button></div>"; });
+  return h + "</div>";
+}
+function alcPrevText() {
+  const f = nForm(), ml = num(f.aml || ""), abv = num(f.aabv || ""), q = Math.max(1, Math.round(num(f.aqty || "1") || 1));
+  return ml && abv ? fN(alcUnits(ml, abv, q)) + " units" : "enter ml and ABV";
+}
+function vNutTreats() {
+  const N = db.nutrition, W = nutWeek(), f = nForm(), date = f.tdate || nToday();
+  let h = '<div class="card"><div class="row"><div class="h3 grow" style="margin:0">This week</div><span class="muted">from ' + fmtD(dayT(W.days[0])) + "</span></div>" +
+    '<div class="snap-row"><span class="snap-l">Cheats &amp; treats</span><span class="snap-v"><b>' + W.treatN + "</b> <small>" + (W.treatKcal ? "· about " + nR(W.treatKcal).toLocaleString("en-GB") + " kcal" : "logged") + "</small></span></div>" +
+    '<div class="muted snap-s">' + (W.treatN ? "Logged without judgement. It all counts, so it is worth knowing." : "None logged this week.") + "</div></div>";
+  const seen = new Map(); N.treats.slice().sort((a, b) => (b.date + (b.t || 0)).localeCompare(a.date + (a.t || 0))).forEach((e) => { const k = String(e.what || "").toLowerCase(); if (k && !seen.has(k)) seen.set(k, e); });
+  const rec = Array.from(seen.values()).slice(0, 6);
+  h += '<div class="card"><div class="h3">Add a cheat or treat</div><input class="f" data-in="nf" data-k="tname" value="' + esc(f.tname || "") + '" placeholder="What was it?" aria-label="What" autocomplete="off">' +
+    '<div class="ngrid2"><input class="f" inputmode="numeric" data-in="nf" data-k="tkcal" value="' + esc(f.tkcal || "") + '" placeholder="Rough kcal" aria-label="Rough calories"><input class="f" type="date" data-in="nf" data-k="tdate" value="' + date + '" max="' + nToday() + '" aria-label="When"></div>' +
+    '<button class="btn pri block" data-act="nTreatAdd">Add</button>' +
+    (rec.length ? '<div class="muted" style="margin:8px 0 4px">Again:</div><div class="chips" style="flex-wrap:wrap">' + rec.map((e) => '<button class="chip" data-act="nTreatAgain" data-id="' + e.id + '">+ ' + esc(e.what) + (e.kcal ? " · " + nR(e.kcal) : "") + "</button>").join("") + "</div>" : "") + "</div>";
+  const l = N.treats.slice().sort((a, b) => (b.date + (b.t || 0)).localeCompare(a.date + (a.t || 0))).slice(0, 30);
+  h += '<div class="card"><div class="h3">Log</div>' + (l.length ? "" : '<div class="muted">Nothing logged yet.</div>');
+  l.forEach((e) => { h += '<div class="row nrow"><div class="grow"><b>' + esc(e.what) + '</b><div class="muted">' + fmtD(dayT(e.date)) + (e.kcal ? " · about " + nR(e.kcal) + " kcal" : "") + '</div></div><button class="btn sm bad' + (armed("td" + e.id) ? " armed" : "") + '" data-act="nTreatDel" data-id="' + e.id + '" aria-label="Delete">' + (armed("td" + e.id) ? "Delete?" : "×") + "</button></div>"; });
+  return h + "</div>";
+}
+function vNutTargets() {
+  const s = nutSuggest(), t = db.nutrition.targets, eff = nutTargets();
+  const rows = [["kcal", "Calories (kcal)"], ["protein", "Protein (g)"], ["carbs", "Carbs (g)"], ["fat", "Fat (g)"], ["fibre", "Fibre (g)"], ["water", "Water (ml)"]];
+  let h = '<div class="card"><div class="h3">Daily targets</div><div class="muted">Suggested from your profile. Type a number to use your own; clear the box to go back to the suggestion.</div>';
+  rows.forEach(([k, l]) => {
+    h += '<label class="muted" style="display:block;margin-top:10px">' + l + '<input class="f" inputmode="decimal" data-in="ntarget" data-k="' + k + '" value="' + (t[k] != null ? fN(t[k]) : "") + '" placeholder="' + (s ? "Suggested " + s[k] : "Your own target") + '"></label>' +
+      '<div class="reason">' + (t[k] != null ? "Using your own number" + (s ? " (suggested " + s[k] + ")" : "") : (s ? "Using the suggestion" : "No suggestion yet")) + (eff[k] != null ? " · currently " + fN(eff[k]) : "") + "</div>";
+  });
+  h += '<button class="btn block" style="margin-top:10px" data-act="nTargetsReset">Use all suggestions</button></div>';
+  h += '<div class="card"><div class="h3">How the suggestion is worked out</div>' + nutExplain(s) + "</div>";
+  return h;
+}
+/* rows added to the Me “This week” card (behind the Nutrition-in-snapshot switch) */
+function nutritionSnapRows() {
+  if (feat("nutritionSnapshot") === false) return "";
+  const W = nutWeek(), tg = nutTargets();
+  let h = '<div class="snap-row"><span class="snap-l">Calories</span><span class="snap-v">' + (W.kcal != null ? "<b>" + nR(W.kcal).toLocaleString("en-GB") + "</b> <small>avg/day" + (tg.kcal ? " · target " + nR(tg.kcal).toLocaleString("en-GB") : "") + "</small>" : "<b>—</b>") + "</span></div>";
+  h += '<div class="muted snap-s">' + (W.logged ? "Average over " + W.logged + " day" + (W.logged === 1 ? "" : "s") + " with food logged this week." : "No food logged this week. Add some under Nutrition.") + "</div>";
+  h += '<div class="snap-row"><span class="snap-l">Protein</span><span class="snap-v">' + (W.protein != null ? "<b>" + nR(W.protein) + "</b> <small>g avg/day" + (tg.protein ? " · target " + nR(tg.protein) : "") + "</small>" : "<b>—</b>") + "</span></div>";
+  h += '<div class="snap-row"><span class="snap-l">Alcohol</span><span class="snap-v"><b>' + fN(W.units) + "</b> <small>/ " + ALC_GUIDE + " units</small></span></div>";
+  h += '<div class="muted snap-s">' + W.afDays + " alcohol-free day" + (W.afDays === 1 ? "" : "s") + " of " + W.elapsed + " so far this week.</div>";
+  return h;
+}
+
+/* ---------- Medication (Me › Profile): separate from supplements ---------- */
+function vMedication() {
+  const L = db.medication || [], m = ui.medNew || (ui.medNew = { name: "", dose: "", timing: "", reason: "" });
+  let h = '<div class="card" id="medCard"><div class="h3">Medication</div><div class="muted">Your own list, kept on this device only and never shared. It is separate from supplements, which live under Nutrition.</div>';
+  if (!L.length) h += '<div class="muted med-empty">No medication added. Add yours below if you want a list here.</div>';
+  L.forEach((x) => {
+    h += '<div class="nedit"><input class="f" data-in="med" data-id="' + x.id + '" data-k="name" value="' + esc(x.name) + '" placeholder="Name" aria-label="Medication name"><div class="ngrid2"><input class="f" data-in="med" data-id="' + x.id + '" data-k="dose" value="' + esc(x.dose || "") + '" placeholder="Dose" aria-label="Dose">' +
+      timingSelect(x.timing, 'data-in="med" data-id="' + x.id + '" data-k="timing" aria-label="Timing"') + '</div><input class="f" style="margin-top:8px" data-in="med" data-id="' + x.id + '" data-k="reason" value="' + esc(x.reason || "") + '" placeholder="Reason (optional)" aria-label="Reason"><button class="btn sm bad block' + (armed("md" + x.id) ? " armed" : "") + '" data-act="medDel" data-id="' + x.id + '">' + (armed("md" + x.id) ? "Tap again to remove" : "Remove") + "</button></div>";
+  });
+  h += '<div class="nedit"><input class="f" data-in="medNew" data-k="name" value="' + esc(m.name) + '" placeholder="Name" aria-label="New medication name" autocomplete="off"><div class="ngrid2"><input class="f" data-in="medNew" data-k="dose" value="' + esc(m.dose) + '" placeholder="Dose" aria-label="New dose" autocomplete="off">' +
+    timingSelect(m.timing, 'data-in="medNew" data-k="timing" aria-label="New timing"') + '</div><input class="f" style="margin-top:8px" data-in="medNew" data-k="reason" value="' + esc(m.reason) + '" placeholder="Reason (optional)" aria-label="New reason" autocomplete="off"><button class="btn pri block" style="margin-top:8px" data-act="medAdd">Add medication</button></div></div>';
+  return h;
+}
+
+/* ---------- actions ---------- */
+const A5 = {
+  nDay: (el) => { const t = nToday(), n = addDaysIso(nDayId(), parseInt(el.dataset.v, 10)); ui.nDay = n >= t ? null : n; keepScroll(render); },
+  nWater: (el) => { const v = parseInt(el.dataset.v, 10), iso = nDayId(); update((d) => { const x = nDayMk(iso); x.water = Math.max(0, (x.water || 0) + v); }); keepScroll(render); },
+  nCaff: (el) => { const iso = nDayId(), v = el.dataset.v; update((d) => { const x = nDayMk(iso); x.caffeine = v === "clear" ? 0 : (x.caffeine || 0) + parseInt(v, 10); }); keepScroll(render); },
+  nFoodAdd: () => {
+    const f = nForm(), kcal = num(f.kcal || ""), name = String(f.name || "").trim();
+    if (!name && kcal == null) { toast("Add a name or some calories"); return; }
+    const e = { id: uid(), name: name || "Quick add", meal: f.meal || "Snack", kcal: kcal || 0, p: num(f.p || "") || 0, c: num(f.c || "") || 0, f: num(f.f || "") || 0, fi: num(f.fi || "") || 0, t: Date.now() };
+    const iso = nDayId(); update((d) => { nDayMk(iso).food.push(e); });
+    ["name", "kcal", "p", "c", "f", "fi"].forEach((k) => { f[k] = ""; });
+    keepScroll(render);
+  },
+  nRecentAdd: (el) => {
+    const r = nRecent("").concat(nRecent(ui.nq)).find((x) => x.key === el.dataset.key); if (!r) return;
+    const e = { id: uid(), name: r.name, meal: r.meal || nForm().meal || "Snack", kcal: r.kcal || 0, p: r.p || 0, c: r.c || 0, f: r.f || 0, fi: r.fi || 0, t: Date.now() };
+    const iso = nDayId(); update((d) => { nDayMk(iso).food.push(e); }); toast("Added " + r.name); keepScroll(render);
+  },
+  nFoodDel: (el) => twoTap("nfd" + el.dataset.id, () => { const iso = nDayId(); update((d) => { const x = nDayMk(iso); x.food = x.food.filter((e) => e.id !== el.dataset.id); }); render(); }),
+  nSuppTick: (el) => { const iso = nDayId(), id = el.dataset.id; update((d) => { const x = nDayMk(iso); x.supps = x.supps || {}; if (x.supps[id]) delete x.supps[id]; else x.supps[id] = true; }); keepScroll(render); },
+  nSuppAdd: () => {
+    const f = nForm(), name = String(f.sname || "").trim(); if (!name) { toast("Add a name"); return; }
+    update((d) => { d.nutrition.supplements.push({ id: uid(), name, dose: String(f.sdose || "").trim(), timing: f.stime || "" }); });
+    f.sname = ""; f.sdose = ""; keepScroll(render);
+  },
+  nSuppQuick: (el) => { update((d) => { d.nutrition.supplements.push({ id: uid(), name: el.dataset.v, dose: "", timing: "Morning" }); }); keepScroll(render); },
+  nSuppDel: (el) => twoTap("sd" + el.dataset.id, () => { update((d) => { d.nutrition.supplements = d.nutrition.supplements.filter((s) => s.id !== el.dataset.id); }); render(); }),
+  nAlcPreset: (el) => {
+    const p = ALC_PRESETS.find((x) => x.k === el.dataset.v); if (!p) return;
+    const date = nForm().adate || nToday();
+    update((d) => { d.nutrition.alcohol.push({ id: uid(), date, name: p.name, ml: p.ml, abv: p.abv, qty: 1, units: alcUnits(p.ml, p.abv, 1), t: Date.now() }); });
+    toast("Added: " + fN(alcUnits(p.ml, p.abv, 1)) + " units"); keepScroll(render);
+  },
+  nAlcAdd: () => {
+    const f = nForm(), ml = num(f.aml || ""), abv = num(f.aabv || ""), qty = Math.max(1, Math.round(num(f.aqty || "1") || 1));
+    if (!ml || !abv) { toast("Add the volume in ml and the ABV %"); return; }
+    const date = f.adate || nToday(), name = String(f.aname || "").trim() || (ml + " ml at " + abv + "%");
+    update((d) => { d.nutrition.alcohol.push({ id: uid(), date, name, ml, abv, qty, units: alcUnits(ml, abv, qty), t: Date.now() }); });
+    f.aname = ""; f.aml = ""; f.aabv = ""; f.aqty = "1"; keepScroll(render);
+  },
+  nAlcDel: (el) => twoTap("ad" + el.dataset.id, () => { update((d) => { d.nutrition.alcohol = d.nutrition.alcohol.filter((e) => e.id !== el.dataset.id); }); render(); }),
+  nTreatAdd: () => {
+    const f = nForm(), what = String(f.tname || "").trim(); if (!what) { toast("Say what it was"); return; }
+    const date = f.tdate || nToday(), kcal = num(f.tkcal || "");
+    update((d) => { d.nutrition.treats.push({ id: uid(), what, date, kcal: kcal || 0, t: Date.now() }); });
+    f.tname = ""; f.tkcal = ""; keepScroll(render);
+  },
+  nTreatAgain: (el) => { const e = db.nutrition.treats.find((x) => x.id === el.dataset.id); if (!e) return; update((d) => { d.nutrition.treats.push({ id: uid(), what: e.what, date: nToday(), kcal: e.kcal || 0, t: Date.now() }); }); keepScroll(render); },
+  nTreatDel: (el) => twoTap("td" + el.dataset.id, () => { update((d) => { d.nutrition.treats = d.nutrition.treats.filter((e) => e.id !== el.dataset.id); }); render(); }),
+  nTargetsReset: () => { update((d) => { d.nutrition.targets = defaultNutrition().targets; }); toast("Using the suggested targets"); keepScroll(render); },
+  medAdd: () => {
+    const m = ui.medNew || {}, name = String(m.name || "").trim(); if (!name) { toast("Add the medication name"); return; }
+    update((d) => { d.medication = d.medication || []; d.medication.push({ id: uid(), name, dose: String(m.dose || "").trim(), timing: m.timing || "", reason: String(m.reason || "").trim() }); });
+    ui.medNew = { name: "", dose: "", timing: "", reason: "" }; keepScroll(render);
+  },
+  medDel: (el) => twoTap("md" + el.dataset.id, () => { update((d) => { d.medication = (d.medication || []).filter((x) => x.id !== el.dataset.id); }); render(); })
+};
+Object.assign(A, A5);
+const IN5 = {
+  nf: (el) => {
+    const f = nForm(), k = el.dataset.k; f[k] = el.value;
+    if (k === "aml" || k === "aabv" || k === "aqty") { const p = $("#alcPrev"); if (p) p.textContent = alcPrevText(); }
+  },
+  nq: (el) => { ui.nq = el.value; const b = $("#nRecent"); if (b) b.innerHTML = nRecentRows(); },
+  nnote: (el) => { const iso = nDayId(); update((d) => { nDayMk(iso).notes = el.value; }); },
+  supp: (el) => { update((d) => { const s = d.nutrition.supplements.find((x) => x.id === el.dataset.id); if (s) s[el.dataset.k] = el.value; }); },
+  ntarget: (el) => { const k = el.dataset.k, v = num(el.value); update((d) => { d.nutrition.targets[k] = v == null ? null : Math.max(0, v); }); },
+  med: (el) => { update((d) => { const x = (d.medication || []).find((m) => m.id === el.dataset.id); if (x) x[el.dataset.k] = el.value; }); },
+  medNew: (el) => { ui.medNew = ui.medNew || { name: "", dose: "", timing: "", reason: "" }; ui.medNew[el.dataset.k] = el.value; }
+};
+Object.assign(IN, IN5);
+/* ==== NUTRITION END ==== */
 
 /* =====================================================================
    START-UP
@@ -2294,6 +3270,7 @@ function wire() {
   });
   document.addEventListener("visibilitychange", () => { syncWakeLock(); paintTimers(); });
   setInterval(paintTimers, 500);
+  setInterval(() => { paintStretch(); paintBreathe(); }, 150);
 }
 function hideSplash() {
   document.body.classList.remove("splash-on");
