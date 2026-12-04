@@ -7,6 +7,9 @@
      soon). Tiles are hideable. A small Switch control sits on the Me tile
      only when Shared device mode is on (off by default). Reminders sit
      below the tiles.
+   - v1.3.2: typing, blur, change, iOS QuickType and a keyboard/viewport
+     resize never rebuild the Welcome or My Details fields, so the same
+     input node stays in the document and the keyboard stays open.
    - v1.3.1: Welcome and My Details name fields live in a real form and carry
      type, name, autocomplete and autocapitalize, so iOS QuickType, autofill
      and paste actually fill the box. The PIN box uses autocomplete
@@ -36,7 +39,7 @@
    ===================================================================== */
 "use strict";
 
-const APP_VERSION = "1.3.1";
+const APP_VERSION = "1.3.2";
 const KEY = "motarete.v1";
 const LEGACY_KEY = "motgym.v1";   // MOT Gym, copied in once on first launch
 const LEGACY_IDB = "motgym";
@@ -2518,8 +2521,24 @@ function vWorkoutOpts() {
    RENDER
    ===================================================================== */
 const TITLES = { workout: "Workout", routines: "Routines", history: "History", exercises: "Exercises", equipment: "Equipment", options: "Options" };
+/* True when a Welcome / My Details text field is focused. Replacing #view
+   in that moment closes the iOS keyboard and drops QuickType text. */
+function isStableEdit(el) {
+  if (!el || !el.getAttribute) return false;
+  const inn = el.getAttribute("data-in"), k = el.getAttribute("data-k") || "";
+  if (inn === "picker" && /^(first|last|pin|code)$/.test(k)) return true;
+  if (inn === "prof" && /^(firstName|lastName|phone|email|name)$/.test(k)) return true;
+  return false;
+}
 function render() {
   const picking = !!(ui.picking || !meta.currentId || !ui.currentUnlocked);
+  // Keep the same input node only while we would redraw the form being edited.
+  // After Create / Open / leaving My Details, always rebuild the next screen.
+  if (isStableEdit(document.activeElement)) {
+    const onPicker = document.body.classList.contains("picker-mode");
+    const onDetails = !onPicker && ui.sec === "settings" && ui.setPage === "details";
+    if ((picking && onPicker) || (!picking && onDetails)) return;
+  }
   document.body.classList.toggle("setup-mode", picking);
   document.body.classList.toggle("picker-mode", picking);
   if (picking) {
@@ -2816,7 +2835,7 @@ const A = {
   exportCSV: () => shareFile("MOT-Arete.workouts." + fmtD(Date.now()) + ".csv", buildCSV(), "text/csv"),
   exportBodyCSV: () => shareFile("MOT-Arete.body." + fmtD(Date.now()) + ".csv", buildBodyCSV(), "text/csv"),
   exportBPCSV: () => shareFile("MOT-Arete.bp." + fmtD(Date.now()) + ".csv", "date,time,systolic,diastolic,pulse,notes\r\n" + (db.bp || []).slice().sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time)).map((b) => [b.date, b.time, b.sys, b.dia, b.pulse, b.notes].map(csvCell).join(",")).join("\r\n"), "text/csv"),
-  checkUpdate: async () => { try { const r = await navigator.serviceWorker.getRegistration(); if (r) await r.update(); toast("Checked. Any update loads next time you open the app."); } catch (e) { toast("Offline: try again with signal"); } },
+  checkUpdate: async () => { try { const r = await navigator.serviceWorker.getRegistration(); if (r) { await r.update(); if (r.waiting) { showUpdateBanner(); toast("A new version is ready."); return; } } toast("You are on the latest version."); } catch (e) { toast("Offline: try again with signal"); } },
   wipe: () => twoTap("wipe", () => { wipeAllLocal().then(() => { toast("All data deleted"); render(); }); }),
 };
 Object.assign(A, A4);
@@ -3299,14 +3318,12 @@ function wire() {
       if (r && r.then) r.catch((err) => { console.error(err); toast("Something went wrong"); });
     }
   });
-  // the Deload settings re-render when you leave the box. Sync first so an
-  // iOS autofill that only fires 'change' is not wiped by the re-render.
+  // Store the value only. Never re-render on change, blur or a keyboard /
+  // visualViewport resize: replacing the input drops iOS QuickType text.
   document.addEventListener("change", (e) => {
     const el = (e.target.closest && e.target.closest("[data-in]")) || e.target;
     if (!el || !el.dataset) return;
     if (el.dataset.in && IN[el.dataset.in]) IN[el.dataset.in](el);
-    if (el.dataset.in === "setting" || el.dataset.in === "prof" || el.dataset.in === "featNum") render();
-    if (el.dataset.in === "picker" && el.dataset.k === "stay") render();
     if (el.dataset.in === "setup" && el.dataset.k === "loadProg") { ui.setup = ui.setup || {}; ui.setup.loadProg = el.checked; }
   });
   // select the whole value when tapping a number box, so typing replaces it
@@ -3322,6 +3339,58 @@ function wire() {
   setInterval(paintTimers, 500);
   setInterval(() => { paintStretch(); paintBreathe(); }, 150);
 }
+function showUpdateBanner() {
+  if (document.getElementById("updateBar")) return;
+  const bar = document.createElement("button");
+  bar.id = "updateBar";
+  bar.type = "button";
+  bar.textContent = "New version ready – tap to update";
+  bar.addEventListener("click", async () => {
+    try {
+      const r = await navigator.serviceWorker.getRegistration();
+      if (r && r.waiting) r.waiting.postMessage("SKIP_WAITING");
+    } catch (e) { /* no worker */ }
+  });
+  document.body.appendChild(bar);
+}
+function watchForUpdate(reg) {
+  if (!reg) return;
+  if (reg.waiting && navigator.serviceWorker.controller) showUpdateBanner();
+  reg.addEventListener("updatefound", () => {
+    const w = reg.installing;
+    if (!w) return;
+    w.addEventListener("statechange", () => {
+      if (w.state === "installed" && navigator.serviceWorker.controller) showUpdateBanner();
+    });
+  });
+}
+async function setupServiceWorker() {
+  if (!("serviceWorker" in navigator)) return;
+  let ignoreControllerChange = !navigator.serviceWorker.controller;
+  if (!setupServiceWorker._wired) {
+    setupServiceWorker._wired = true;
+    navigator.serviceWorker.addEventListener("controllerchange", () => {
+      if (ignoreControllerChange) { ignoreControllerChange = false; return; }
+      if (setupServiceWorker._reloading) return;
+      setupServiceWorker._reloading = true;
+      location.reload();
+    });
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState !== "visible") return;
+      navigator.serviceWorker.getRegistration().then((r) => { if (r) r.update(); });
+    });
+  }
+  try {
+    try { await fetch("sw.js", { cache: "no-store" }); } catch (e) { /* offline */ }
+    const reg = await navigator.serviceWorker.register("sw.js", { scope: "./" });
+    watchForUpdate(reg);
+    await reg.update();
+    if (reg.waiting && !navigator.serviceWorker.controller) {
+      reg.waiting.postMessage("SKIP_WAITING");
+    } else if (reg.waiting) showUpdateBanner();
+  } catch (e) { /* needs https */ }
+}
+
 function hideSplash() {
   document.body.classList.remove("splash-on");
   const el = document.getElementById("splash");
@@ -3369,7 +3438,7 @@ async function boot() {
     render();
     syncWakeLock();
     try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch (e) { /* ignore */ }
-    if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js", { scope: "./" }).catch(() => { /* needs https */ });
+    setupServiceWorker();
   };
   setTimeout(finish, waitMs);
   setInterval(tickAutoLock, 5000);
