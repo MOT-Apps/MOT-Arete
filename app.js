@@ -7,6 +7,9 @@
      soon). Tiles are hideable. A small Switch control sits on the Me tile
      only when Shared device mode is on (off by default). Reminders sit
      below the tiles.
+   - v1.3.4: A full Equipment Library (generic master list, A–Z, tagged by
+     category, each item with a show-in-My-Equipment switch). New items start
+     off. Meditate and Sleep are first working versions, no longer Coming soon.
    - v1.3.3: Safari AutoFill classification. The Welcome contact form has
      only First name and Last name (real labels, matching id/name/autocomplete,
      no autocorrect/spellcheck attributes, which hide the QuickType bar). The
@@ -44,7 +47,7 @@
    ===================================================================== */
 "use strict";
 
-const APP_VERSION = "1.3.3";
+const APP_VERSION = "1.3.4";
 const KEY = "motarete.v1";
 const LEGACY_KEY = "motgym.v1";   // MOT Gym, copied in once on first launch
 const LEGACY_IDB = "motgym";
@@ -96,11 +99,12 @@ function defaults() {
   const o = { app: "MOT Arete", format: "jkm-gymlog", schema: 1, units: { weight: "kg", distance: "km", length: "cm" },
     settings: { rest: 150, sound: true, vibrate: true, theme: "dark", awake: true, rpe: false, blockStart: "", deloadEvery: 6, lastBackup: null, bar: 20,
       displayName: "", z2lo: 115, z2hi: 128, z2target: 210, stoic: true, setupDone: false, progLoaded: false,
-      features: defaultFeatures(), installNudgeDismissed: false, backupNudgeDismissed: false, libV: 2 },
+      features: defaultFeatures(), installNudgeDismissed: false, backupNudgeDismissed: false, libV: 3 },
     profile: defaultProfile(),
     exercises: seedExercises(), workouts: [], templates: [], body: [], bp: [], kit: seedKit(),
     stretches: seedStretches(), stretchRoutines: seedStretchRoutines(), stretchLog: [], breathLog: [],
-    my: { workouts: {}, equipment: {}, stretching: defaultMyStretching() }, nutrition: defaultNutrition(), medication: [], active: null, rest: null };
+    sits: seedSits(), meditateLog: [], sleepLog: [],
+    my: { workouts: {}, equipment: {}, stretching: defaultMyStretching(), sits: defaultMySits() }, nutrition: defaultNutrition(), medication: [], active: null, rest: null };
   progExercisesInto(o);
   return o;
 }
@@ -124,7 +128,7 @@ function migrate(j) {
   d.exercises.forEach((e) => { if (!have.has(e.id)) j.exercises.push(e); });
   libMigrate(j, legacy);
   nutMigrate(j);
-  j.settings.libV = 2;
+  j.settings.libV = 3;
   j.units = d.units; j.app = d.app; j.format = d.format; j.schema = 1; j.rest = null;
   if (j.active === undefined) j.active = null;
   delete j.exportedAt; delete j.note;
@@ -198,11 +202,12 @@ const FEATURES = [
   { id: "tileStretch", label: "Stretch tile", blurb: "Show the Stretch tile on the home screen.", def: true },
   { id: "tileNutrition", label: "Nutrition tile", blurb: "Show the Nutrition tile on the home screen.", def: true },
   { id: "tileBreathe", label: "Breathe tile", blurb: "Show the Breathe tile on the home screen.", def: true },
-  { id: "tileMeditate", label: "Meditate tile", blurb: "Show the Meditate tile on the home screen (coming soon).", def: true },
-  { id: "tileSleep", label: "Sleep tile", blurb: "Show the Sleep tile on the home screen (coming soon).", def: true },
+  { id: "tileMeditate", label: "Meditate tile", blurb: "Show the Meditate tile on the home screen.", def: true },
+  { id: "tileSleep", label: "Sleep tile", blurb: "Show the Sleep tile on the home screen.", def: true },
   { id: "zone2Target", label: "Zone 2 target", blurb: "Show a weekly Zone 2 minutes target in Stats.", def: true },
   { id: "weeklySnapshot", label: "Weekly snapshot on Me", blurb: "Weight against your goal, blood pressure and Zone 2 minutes for this week, at the top of Me.", def: true },
   { id: "nutritionSnapshot", label: "Nutrition in weekly snapshot", blurb: "Average calories and protein, and alcohol units, on the Me “This week” card.", def: true },
+  { id: "sleepSnapshot", label: "Sleep in weekly snapshot", blurb: "Last night and this week’s average sleep, on the Me “This week” card.", def: true },
   { id: "onlyMyKit", label: "Only what I can do", blurb: "Hide exercises, routines and stretches that need kit you have not switched on in My Equipment. Bodyweight is always available.", def: true },
   { id: "nudgeInstall", label: "Add to Home Screen reminder", blurb: "Occasionally suggest adding MOT Arete to the Home Screen.", def: true },
   { id: "nudgeBackup", label: "Backup reminder", blurb: "Suggest a backup once you have some data on this profile.", def: true }
@@ -868,38 +873,157 @@ function vSettings() {
    kit that is not switched on in My Equipment. Bodyweight is always on.
    ===================================================================== */
 const EQ_BODY = "eq-bodyweight";
-/* Small generic starter set. Add your own in the Equipment Library. */
+const EQ_CATS = ["Bodyweight", "Bars", "Plates", "Dumbbells", "Kettlebells", "Benches", "Racks & machines", "Cables & attachments", "Bands & suspension", "Conditioning", "Cardio", "Floor & mats", "Recovery", "Trackers"];
+/* Master Equipment Library. Generic names only: no private or branded inventory. Each row is [id, name, category, notes]. */
 const EQ_SEED = [
-  [EQ_BODY, "Bodyweight", "Always available: exercises that need no kit."],
-  ["eq-dumbbells", "Dumbbells", ""], ["eq-barbell", "Barbell", "Includes EZ, trap and landmine bars."], ["eq-bench", "Bench", "Flat or adjustable."],
-  ["eq-cable", "Cable machine", ""], ["eq-kettlebell", "Kettlebell", ""], ["eq-band", "Resistance band", ""], ["eq-mat", "Mat", "Floor work."],
-  ["eq-rope", "Rope attachment", "For the cable machine."], ["eq-pullup", "Pull-up bar", "Also used for hangs, dips and inverted rows."],
-  ["eq-machine", "Weight machine", "Selectorised machines and Smith machine."], ["eq-cardio", "Cardio machine", "Cross-trainer, bike, rower, treadmill, SkiErg."]
+  [EQ_BODY, "Bodyweight", "Bodyweight", "Always available: exercises that need no kit."],
+  ["eq-barbell", "Barbell", "Bars", "Olympic or standard barbell."],
+  ["eq-camber", "Cambered bar", "Bars", ""],
+  ["eq-ezbar", "EZ bar", "Bars", ""],
+  ["eq-ssb", "Safety squat bar", "Bars", ""],
+  ["eq-swiss", "Swiss / multi-grip bar", "Bars", ""],
+  ["eq-techbar", "Technique bar", "Bars", "A lighter bar for learning the lifts."],
+  ["eq-trapbar", "Trap bar / hex bar", "Bars", "Including a half hex bar."],
+  ["eq-bumpers", "Bumper plates", "Plates", ""],
+  ["eq-fracplates", "Fractional plates", "Plates", "Change plates under 1.25 kg."],
+  ["eq-plates", "Olympic plates", "Plates", "Iron or rubber-coated discs."],
+  ["eq-adj-db", "Adjustable dumbbells", "Dumbbells", ""],
+  ["eq-dumbbells", "Dumbbells", "Dumbbells", "Fixed-weight pairs."],
+  ["eq-dbrack", "Dumbbell rack", "Dumbbells", "Storage."],
+  ["eq-kettlebell", "Kettlebell", "Kettlebells", "Including competition bells."],
+  ["eq-bench", "Bench", "Benches", "Flat or adjustable."],
+  ["eq-bench-fid", "Adjustable bench", "Benches", "FID: flat, incline and decline."],
+  ["eq-hipthrust", "Hip-thrust bench", "Benches", ""],
+  ["eq-preacher", "Preacher bench", "Benches", ""],
+  ["eq-abductor", "Hip abductor machine", "Racks & machines", ""],
+  ["eq-adductor", "Hip adductor machine", "Racks & machines", ""],
+  ["eq-assist", "Assisted pull-up / dip machine", "Racks & machines", ""],
+  ["eq-calf-seated", "Seated calf machine", "Racks & machines", ""],
+  ["eq-calf-standing", "Standing calf machine", "Racks & machines", ""],
+  ["eq-chestpress", "Chest press machine", "Racks & machines", ""],
+  ["eq-dipbars", "Dip bars", "Racks & machines", ""],
+  ["eq-ghd", "GHD / hyperextension", "Racks & machines", "A Roman chair, GHD or hyper bench, including a leg-developer attachment."],
+  ["eq-hacksquat", "Hack squat", "Racks & machines", ""],
+  ["eq-legcurl", "Leg curl machine", "Racks & machines", "Lying or seated."],
+  ["eq-legext", "Leg extension machine", "Racks & machines", ""],
+  ["eq-legpress", "Leg press machine", "Racks & machines", ""],
+  ["eq-machine", "Selectorised machine", "Racks & machines", "Any pin-loaded machine not listed separately."],
+  ["eq-pecdeck", "Pec deck", "Racks & machines", ""],
+  ["eq-pullup", "Pull-up bar", "Racks & machines", "Also used for hangs and inverted rows."],
+  ["eq-rack", "Power rack / cage", "Racks & machines", ""],
+  ["eq-shoulderpress", "Shoulder press machine", "Racks & machines", ""],
+  ["eq-smith", "Smith machine", "Racks & machines", ""],
+  ["eq-squatrack", "Squat rack / half rack", "Racks & machines", ""],
+  ["eq-tbar", "T-bar row", "Racks & machines", ""],
+  ["eq-abcrunch", "Ab crunch harness", "Cables & attachments", "A kneeling or cable crunch attachment."],
+  ["eq-anklecuff", "Ankle cuff", "Cables & attachments", ""],
+  ["eq-cable", "Cable station", "Cables & attachments", "A cable column, stack or functional trainer."],
+  ["eq-dhandle", "D-handle", "Cables & attachments", ""],
+  ["eq-landmine", "Landmine", "Cables & attachments", ""],
+  ["eq-latbar", "Lat pulldown bar", "Cables & attachments", ""],
+  ["eq-latpulldown", "Lat pulldown", "Cables & attachments", "A dedicated lat pulldown station."],
+  ["eq-lowrow", "Seated / low row", "Cables & attachments", "A dedicated low-row station."],
+  ["eq-rope", "Rope attachment", "Cables & attachments", "A short or mid-length tricep or cable rope."],
+  ["eq-ropelong", "Long rope attachment", "Cables & attachments", "A longer cable rope, about 90 cm or more."],
+  ["eq-straightbar", "Straight bar attachment", "Cables & attachments", ""],
+  ["eq-vhandle", "V-handle", "Cables & attachments", "A close-grip or narrow V attachment."],
+  ["eq-dooranchor", "Door anchor", "Bands & suspension", ""],
+  ["eq-glutband", "Glute / mini band", "Bands & suspension", ""],
+  ["eq-rings", "Gymnastic rings", "Bands & suspension", ""],
+  ["eq-band", "Resistance band", "Bands & suspension", "Power bands and tubing."],
+  ["eq-trx", "Suspension trainer", "Bands & suspension", "Straps for rows, presses and holds."],
+  ["eq-ceiling", "Ceiling mount / hook", "Bands & suspension", "For a suspension trainer or rings."],
+  ["eq-abwheel", "Ab wheel", "Conditioning", ""],
+  ["eq-battlerope", "Battle / flow ropes", "Conditioning", ""],
+  ["eq-medball", "Medicine ball", "Conditioning", ""],
+  ["eq-plyobox", "Plyo box", "Conditioning", ""],
+  ["eq-punch", "Punch bag / dummy", "Conditioning", ""],
+  ["eq-reflex", "Reflex ball", "Conditioning", ""],
+  ["eq-sandbag", "Sandbag", "Conditioning", ""],
+  ["eq-skiprope", "Skipping rope", "Conditioning", ""],
+  ["eq-sledge", "Sledgehammer and tyre", "Conditioning", ""],
+  ["eq-sliders", "Sliders", "Conditioning", ""],
+  ["eq-wallball", "Wall ball", "Conditioning", ""],
+  ["eq-airbike", "Air bike", "Cardio", "A fan bike."],
+  ["eq-crosstrainer", "Cross-trainer", "Cardio", "Elliptical."],
+  ["eq-exbike", "Exercise bike", "Cardio", ""],
+  ["eq-rower", "Rower", "Cardio", ""],
+  ["eq-skierg", "SkiErg", "Cardio", ""],
+  ["eq-stair", "Stair climber", "Cardio", ""],
+  ["eq-treadmill", "Treadmill", "Cardio", ""],
+  ["eq-mat", "Mat", "Floor & mats", "Floor work."],
+  ["eq-crashmat", "Folding gym mat", "Floor & mats", "A thicker crash or folding mat."],
+  ["eq-yogablock", "Yoga block", "Floor & mats", ""],
+  ["eq-foamroller", "Foam roller", "Recovery", ""],
+  ["eq-massageballs", "Massage balls", "Recovery", "Trigger-point or spiky balls."],
+  ["eq-massagestick", "Massage stick", "Recovery", "A roller stick, not a foam roller."],
+  ["eq-massagegun", "Massage gun", "Recovery", ""],
+  ["eq-strap", "Stretch strap", "Recovery", ""],
+  ["eq-activityband", "Activity band", "Trackers", ""],
+  ["eq-bpmonitor", "Blood-pressure monitor", "Trackers", ""],
+  ["eq-gymtimer", "Gym timer", "Trackers", "An interval or gym clock."],
+  ["eq-hrstrap", "Heart-rate strap", "Trackers", ""],
+  ["eq-scale", "Smart scale", "Trackers", ""],
+  ["eq-smartring", "Smart ring", "Trackers", ""]
 ];
-function seedKit() { return EQ_SEED.map(([id, name, notes]) => ({ id, name, kind: "other", notes, exIds: [], custom: false })); }
+function seedKit() { return EQ_SEED.map(([id, name, cat, notes]) => ({ id, name, kind: cat, cat, notes, exIds: [], custom: false })); }
 
-/* Works out which kit an exercise needs from its name (only used when the exercise has no tags yet). */
+/* Works out which kit an exercise needs from its name (only used when the exercise has no tags yet, or when refreshing stock tags). */
 function autoNeeds(ex) {
   const n = String(ex.name || "").toLowerCase(), out = [];
   const add = (id) => { if (!out.includes(id)) out.push(id); };
   const is = (re) => re.test(n);
-  const machine = is(/\(machine\)|pec deck|leg press|hack squat|leg extension|lying leg curl|seated leg curl|hip abductor|hip adductor|calf raise|smith|t-bar|back extension/);
-  if (is(/slider/)) add("eq-mat");
-  else if (machine) add("eq-machine");
-  if (!machine) {
-    if (is(/barbell|ez bar|hex|trap-bar|landmine|pendlay|rack pull|hip thrust/)) add("eq-barbell");
-    if (is(/dumbbell|farmer/)) add("eq-dumbbells");
-    if (is(/kettlebell/)) add("eq-kettlebell");
-    if (is(/cable|pushdown|face pull|pulldown|pallof|crossover/)) add("eq-cable");
-    if ((is(/rope|face pull/) && !is(/skipping/)) || is(/overhead triceps extension/)) add("eq-rope");
-    if (is(/bench press|incline|decline|chest fly|chest-supported|preacher|concentration|y-t-w|hip thrust|thoracic extension|bulgarian|skull|\(bench\)/)) add("eq-bench");
-    if (is(/pull up|chin up|dead hang|hanging|chest dip|inverted row|trx/)) add("eq-pullup");
-    if (is(/band|pull-apart/)) add("eq-band");
-    if (is(/^(crunch|sit up|plank|side plank|russian twist|ab wheel)/)) add("eq-mat");
-  }
-  if (is(/treadmill|cycling|rowing machine|elliptical|stair climber|assault bike|skierg|cross-trainer/)) add("eq-cardio");
+  if (is(/treadmill/)) add("eq-treadmill");
+  else if (is(/rowing machine|\brower\b/)) add("eq-rower");
+  else if (is(/elliptical|cross-trainer|cross trainer/)) add("eq-crosstrainer");
+  else if (is(/stair climber/)) add("eq-stair");
+  else if (is(/assault bike|air bike/)) add("eq-airbike");
+  else if (is(/cycling \(stationary\)|exercise bike|spin bike/)) add("eq-exbike");
+  else if (is(/skierg/)) add("eq-skierg");
+  else if (is(/skipping/)) add("eq-skiprope");
+  if (is(/smith/)) add("eq-smith");
+  if (is(/leg press/)) add("eq-legpress");
+  if (is(/hack squat/)) add("eq-hacksquat");
+  if (is(/leg extension/)) add("eq-legext");
+  if (is(/lying leg curl|seated leg curl/)) add("eq-legcurl");
+  if (is(/hip abductor/)) add("eq-abductor");
+  if (is(/hip adductor/)) add("eq-adductor");
+  if (is(/pec deck|reverse pec deck/)) add("eq-pecdeck");
+  if (is(/chest press \(machine\)|incline chest press \(machine\)/)) add("eq-chestpress");
+  if (is(/shoulder press \(machine\)/)) add("eq-shoulderpress");
+  if (is(/assisted pull up \(machine\)/)) add("eq-assist");
+  if (is(/seated row \(machine\)/)) add("eq-machine");
+  if (is(/t-bar/)) add("eq-tbar");
+  if (is(/back extension|hyperextension|\bghd\b/)) add("eq-ghd");
+  if (is(/seated calf/)) add("eq-calf-seated");
+  if (is(/trap-bar|trap bar|hex-bar|hex bar|half hex/)) add("eq-trapbar");
+  else if (is(/ez bar/)) add("eq-ezbar");
+  else if (is(/landmine/)) add("eq-landmine");
+  else if (is(/barbell|pendlay|rack pull|hip thrust/) && !is(/machine|smith|dumbbell|cable|kettlebell/)) add("eq-barbell");
+  if (is(/dumbbell|farmer/) && !is(/machine/)) add("eq-dumbbells");
+  if (is(/kettlebell/)) add("eq-kettlebell");
+  if (is(/cable|pushdown|face pull|pulldown|pallof|crossover|glute kickback/)) add("eq-cable");
+  if ((is(/rope/) && !is(/skipping|battle/)) || is(/face pull|overhead triceps extension \(cable\)|triceps rope|rope hammer|rope biceps/)) add("eq-rope");
+  if (is(/trx/)) add("eq-trx");
+  else if (is(/pull up|chin up|dead hang|hanging|inverted row/)) add("eq-pullup");
+  if (is(/chest dip|triceps dip/) && !is(/machine/)) add("eq-dipbars");
+  if (is(/bench press|incline|decline|chest fly|chest-supported|preacher|concentration|y-t-w|hip thrust|thoracic extension|bulgarian|skull|\(bench\)/)) add("eq-bench");
+  if (is(/band|pull-apart/)) add("eq-band");
+  if (is(/slider/)) add("eq-sliders");
+  if (is(/ab wheel/)) add("eq-abwheel");
+  if (is(/close grip bench/)) { add("eq-barbell"); add("eq-bench"); }
+  if (is(/cable crunch/)) add("eq-cable");
+  else if (is(/\bcrunch\b|sit up|\bplank\b|russian twist/)) add("eq-mat");
   return out;
 }
+function retagStockNeeds(j) {
+  (j.exercises || []).forEach((e) => {
+    if (e.custom) return;
+    const keep = (e.needs || []).filter((id) => !/^eq-/.test(id));
+    e.needs = Array.from(new Set(autoNeeds(e).concat(keep)));
+  });
+}
+
 /* Tag any exercise that has no kit tags yet (idempotent). Old kit-item links are folded in once. */
 function tagExercises(j) {
   (j.exercises || []).forEach((e) => { if (!Array.isArray(e.needs)) e.needs = e.custom && !e.starter && !/^p-/.test(e.id) ? [] : autoNeeds(e); });
@@ -957,7 +1081,7 @@ function seedStretchRoutines() {
 }
 /* No-kit desk routine plus the posture primer are on for everyone to start with. */
 function defaultMyStretching() { const o = {}; o[srId("posture-primer")] = true; o[srId("desk-break")] = true; return o; }
-const SEED_ID = /^(st|sr|eq)-/;
+const SEED_ID = /^(st|sr|eq|md)-/;
 const STARTER_RT = /^prog-/;
 
 /* Fill in anything a loaded/imported profile is missing for the libraries. Old profiles keep everything they had. */
@@ -968,19 +1092,28 @@ function libMigrate(j, legacy) {
   /* a kit item you already have under the same name (e.g. "Mat") is kept instead of adding a duplicate starter */
   const alias = {}, nm = (s) => String(s || "").trim().toLowerCase();
   seedKit().forEach((k) => {
-    if (haveK.has(k.id)) return;
+    if (haveK.has(k.id)) {
+      const cur = oldKit.find((o) => o.id === k.id);
+      if (cur && cur.custom === false) { cur.name = k.name; cur.notes = k.notes; cur.cat = k.cat; cur.kind = k.cat; }
+      return;
+    }
     const twin = oldKit.find((o) => !SEED_ID.test(o.id) && nm(o.name) === nm(k.name));
-    if (twin) alias[k.id] = twin.id; else j.kit.push(k);
+    if (twin) { alias[k.id] = twin.id; if (!twin.cat) twin.cat = k.cat; } else j.kit.push(k);
   });
-  j.kit.forEach((k) => { if (k.custom === undefined) k.custom = !SEED_ID.test(k.id); if (!Array.isArray(k.exIds)) k.exIds = []; });
+  j.kit.forEach((k) => { if (k.custom === undefined) k.custom = !SEED_ID.test(k.id); if (!Array.isArray(k.exIds)) k.exIds = []; if (!k.cat) k.cat = (k.kind && EQ_CATS.indexOf(k.kind) >= 0) ? k.kind : "Conditioning"; });
   if (!Array.isArray(j.stretches)) j.stretches = [];
   if (!Array.isArray(j.stretchRoutines)) j.stretchRoutines = [];
   if (!Array.isArray(j.stretchLog)) j.stretchLog = [];
   if (!Array.isArray(j.breathLog)) j.breathLog = [];
+  if (!Array.isArray(j.sits)) j.sits = [];
+  if (!Array.isArray(j.meditateLog)) j.meditateLog = [];
+  if (!Array.isArray(j.sleepLog)) j.sleepLog = [];
   const haveS = new Set(j.stretches.map((x) => x.id)); seedStretches().forEach((x) => { if (!haveS.has(x.id)) j.stretches.push(x); });
+  const haveSit = new Set((j.sits || []).map((x) => x.id)); seedSits().forEach((x) => { if (!haveSit.has(x.id)) j.sits.push(x); });
   const haveR = new Set(j.stretchRoutines.map((x) => x.id)); seedStretchRoutines().forEach((x) => { if (!haveR.has(x.id)) j.stretchRoutines.push(x); });
   if (!j.my || typeof j.my !== "object") j.my = {};
-  ["workouts", "equipment", "stretching"].forEach((k) => { if (!j.my[k] || typeof j.my[k] !== "object") j.my[k] = {}; });
+  ["workouts", "equipment", "stretching", "sits"].forEach((k) => { if (!j.my[k] || typeof j.my[k] !== "object") j.my[k] = {}; });
+  if (!Object.keys(j.my.sits).length) j.my.sits = defaultMySits();
   progExercisesInto(j);
   const before = new Set((j.exercises || []).filter((e) => Array.isArray(e.needs)).map((e) => e.id));
   tagExercises(j);
@@ -989,6 +1122,8 @@ function libMigrate(j, legacy) {
     j.exercises.forEach((e) => { if (Array.isArray(e.needs)) e.needs = fix(e.needs); });
     j.stretches.forEach((s) => { if (Array.isArray(s.needs)) s.needs = fix(s.needs); });
   }
+  /* v1.3.4: refresh stock exercise kit tags to the expanded library, keep any custom links. Skip v1.1.x (legacy) so old rope/mat links stay as they were. */
+  if (!legacy && (j.settings.libV || 0) < 3) retagStockNeeds(j);
   if (legacy) {
     /* A profile from v1.1.x: keep every routine visible and fold the old kit links into the new tags. */
     oldKit.filter((k) => !SEED_ID.test(k.id)).forEach((k) => {
@@ -1061,23 +1196,26 @@ function filtBar(scope, parts, o) {
 /* ---------------- Equipment ---------------- */
 function kitUseCount(id) { return db.exercises.filter((e) => (e.needs || []).includes(id)).length + (db.stretches || []).filter((e) => (e.needs || []).includes(id)).length; }
 function eqRows(scope) {
-  const q = F("eq").q.trim().toLowerCase();
-  const list = (db.kit || []).filter((k) => (!q || k.name.toLowerCase().includes(q)) && (scope === "lib" || eqAvail(k.id)))
+  const f = F("eq"), q = (f.q || "").trim().toLowerCase(), cat = (f.part && f.part !== "All") ? f.part : "";
+  const list = (db.kit || []).filter((k) => (!q || k.name.toLowerCase().includes(q) || (k.notes || "").toLowerCase().includes(q) || (k.cat || "").toLowerCase().includes(q)) && (!cat || k.cat === cat) && (scope === "lib" || eqAvail(k.id)))
     .sort((a, b) => (a.id === EQ_BODY ? -1 : b.id === EQ_BODY ? 1 : a.name.localeCompare(b.name)));
   if (!list.length) return '<div class="empty">' + (scope === "my" ? "Nothing here yet. Open the Equipment Library and switch on the kit you have." : "No match.") + "</div>";
   return list.map((k) => {
     const n = kitUseCount(k.id), on = eqAvail(k.id);
-    return '<div class="list-item lrow"><span class="grow"><b>' + esc(k.name) + '</b><br><span class="muted">' + (n ? n + " exercise" + (n === 1 ? "" : "s") + " and stretches use it" : "Not used yet") + (k.notes ? " · " + esc(k.notes) : "") + "</span></span>" +
+    return '<div class="list-item lrow"><span class="grow"><b>' + esc(k.name) + '</b><br><span class="muted">' + (k.cat && k.id !== EQ_BODY ? esc(k.cat) + " · " : "") + (n ? n + " exercise" + (n === 1 ? "" : "s") + " and stretches use it" : "Not used yet") + (k.notes ? " · " + esc(k.notes) : "") + "</span></span>" +
       (k.id === EQ_BODY ? '<span class="tag">Always on</span>' : '<button class="btn sm" data-act="kitEdit" data-id="' + k.id + '">Edit</button><button class="swbtn" data-act="myToggle" data-k="equipment" data-id="' + k.id + '" aria-label="Show ' + esc(k.name) + ' in My Equipment" aria-pressed="' + on + '">' + sw(on) + "</button>") + "</div>";
   }).join("");
 }
 function vEquipment() {
-  const seg = ui.eqSeg || "my";
+  const seg = ui.eqSeg || "my", f = F("eq");
   let h = segBar("eqSeg", [["my", "My Equipment"], ["lib", "Equipment Library"]], seg);
   if (ui.kitEdit) h += sKitEdit();
-  else h += '<div class="row" style="margin-bottom:8px"><input class="f grow" type="search" data-in="fq" data-s="eq" placeholder="Search equipment" value="' + esc(F("eq").q) + '"><button class="btn" data-act="kitNew">+ Add</button></div>';
+  else {
+    h += '<div class="row" style="margin-bottom:8px"><input class="f grow" type="search" data-in="fq" data-s="eq" placeholder="Search equipment" value="' + esc(f.q) + '"><button class="btn" data-act="kitNew">+ Add</button></div>';
+    h += '<div class="chips">' + ["All"].concat(EQ_CATS).map((p) => '<button class="chip' + ((f.part || "All") === p ? " on" : "") + '" data-act="fPart" data-s="eq" data-v="' + p + '">' + p + "</button>").join("") + "</div>";
+  }
   h += '<div class="card" style="padding:0" id="fl-eq">' + eqRows(seg) + "</div>";
-  h += '<div class="muted" style="margin:8px 4px">' + (seg === "my" ? "My Equipment is what you have or use. “Only what I can do” hides exercises, routines and stretches that need anything not switched on here." : "The Library holds every item. Switch an item on to show it in My Equipment. You can add your own kit with + Add.") + "</div>";
+  h += '<div class="muted" style="margin:8px 4px">' + (seg === "my" ? "My Equipment is what you have or use. “Only what I can do” hides exercises, routines and stretches that need anything not switched on here." : "The Library holds every item, A–Z, tagged by category. Switch an item on to show it in My Equipment. You can add your own kit with + Add. New items start off, except Bodyweight.") + "</div>";
   return h;
 }
 
@@ -1370,6 +1508,164 @@ function paintBreathe() {
   $("#brT").textContent = clock(Math.ceil((total - el) / 1000)) + " left";
 }
 
+/* ---------------- Meditate ----------------
+   A quiet timer and a small Sit Library, in the same Library / My list pattern.
+   Cues are original to this app. No programmes or copy from other meditation apps. */
+const SIT_SEED = [
+  ["quiet-sit", "Quiet sit", "None", "Sit still and notice the breath, thoughts and sounds as they come and go. When the mind wanders, bring it back without fuss."],
+  ["days-line", "Sit with the day's line", "Line", "Read the day's Stoic line once, then sit with it. If your attention drifts, return to the line, then to the breath."],
+  ["body-scan", "Body scan", "Body", "Sit or lie still. Move your attention slowly from the feet to the head, noticing each area without trying to change it."],
+  ["counting-breath", "Counting the breath", "Breath", "Count each breath out, from one to ten, then start again. If you lose the count, go back to one."],
+  ["evening-wind-down", "Evening wind-down", "Evening", "A slower sit at the end of the day. Let the breath out a little longer than the breath in, and let the day's effort settle."]
+];
+function seedSits() { return SIT_SEED.map(([s, name, kind, cue]) => ({ id: "md-" + s, name, kind, cue, custom: false })); }
+function defaultMySits() { return { "md-quiet-sit": true, "md-days-line": true }; }
+const sitOf = (id) => (db.sits || []).find((x) => x.id === id) || { id, name: "(removed sit)", kind: "", cue: "" };
+const SIT_MINS = [3, 5, 10, 15, 20];
+function mdWeek() {
+  const s = monday(Date.now()), l = (db.meditateLog || []).filter((x) => x.t >= s);
+  return l.length + " sit" + (l.length === 1 ? "" : "s") + " this week · " + Math.round(l.reduce((a, x) => a + (x.secs || 0), 0) / 60) + " min";
+}
+function sitRows(scope) {
+  const q = (F("md").q || "").trim().toLowerCase();
+  const list = (db.sits || []).filter((s) => (!q || s.name.toLowerCase().includes(q) || (s.cue || "").toLowerCase().includes(q)) && (scope === "lib" || myOn("sits", s.id)))
+    .sort((a, b) => a.name.localeCompare(b.name));
+  if (!list.length) return '<div class="empty">' + (scope === "my" ? "Nothing in My Sits yet. Open the Sit Library and switch on the sits you want, then start one." : "No match.") + "</div>";
+  return list.map((s) => {
+    const on = myOn("sits", s.id);
+    return '<div class="list-item lrow"><span class="grow"><b>' + esc(s.name) + '</b><br><span class="muted">' + esc(s.cue) + "</span></span>" +
+      (scope === "lib" ? '<button class="swbtn" data-act="myToggle" data-k="sits" data-id="' + s.id + '" aria-label="Show ' + esc(s.name) + ' in My Sits" aria-pressed="' + on + '">' + sw(on) + "</button>"
+        : '<button class="btn sm" data-act="mdPick" data-id="' + s.id + '">Choose</button>') + "</div>";
+  }).join("");
+}
+function vMeditate() {
+  const md = ui.md || (ui.md = { sit: "md-quiet-sit", mins: 5, running: false });
+  const sit = sitOf(md.sit);
+  if (md.running) {
+    return '<div class="brwrap"><div class="brring"><div class="brcircle md-still" id="mdC"></div><div class="brtext"><div id="mdL">Sit</div><div id="mdS" class="muted"></div></div></div></div>' +
+      '<div class="muted" style="text-align:center" id="mdT"></div>' +
+      '<div class="muted" style="text-align:center;margin:6px 4px 10px">' + esc(sit.name) + "</div>" +
+      '<button class="btn bad big block" data-act="mdStop">Stop</button>';
+  }
+  const seg = ui.mdSeg || "my";
+  let h = segBar("mdSeg", [["my", "My Sits"], ["lib", "Sit Library"]], seg);
+  h += '<div class="muted" style="margin:0 4px 8px">' + mdWeek() + "</div>";
+  if (seg === "lib") {
+    h += '<div class="row" style="margin-bottom:8px"><input class="f grow" type="search" data-in="fq" data-s="md" placeholder="Search sits" value="' + esc(F("md").q) + '"></div>';
+    h += '<div class="card" style="padding:0" id="fl-md">' + sitRows("lib") + "</div>";
+    h += '<div class="muted" style="margin:8px 4px">The Library holds every sit. Switch one on to show it in My Sits. A first set is here so you have something to start with; the wording can be adjusted later.</div>';
+    return h;
+  }
+  const mine = (db.sits || []).filter((s) => myOn("sits", s.id));
+  if (!mine.length) return h + '<div class="card empty">Nothing in My Sits yet.<br>Open the Sit Library and switch on the sits you want.</div>';
+  if (!myOn("sits", md.sit) && mine[0]) md.sit = mine[0].id;
+  const chosen = sitOf(md.sit);
+  h += '<div class="card"><div class="h3">Sit</div><div class="chips">' + mine.map((s) => '<button class="chip' + (md.sit === s.id ? " on" : "") + '" data-act="mdPick" data-id="' + s.id + '">' + esc(s.name) + "</button>").join("") + "</div>" +
+    '<div class="muted" style="margin-top:8px">' + esc(chosen.cue) + "</div></div>";
+  if (md.sit === "md-days-line") {
+    const q = quoteFor(dayIndex());
+    if (q) h += '<div class="card quote"><blockquote>“' + niceQ(q.t) + '”</blockquote><div class="q-by">' + esc(q.a) + '</div><div class="q-src">' + esc(q.s) + "</div></div>";
+  }
+  h += '<div class="card"><div class="h3">Length</div><div class="chips">' + SIT_MINS.map((m) => '<button class="chip' + (md.mins === m ? " on" : "") + '" data-act="mdMins" data-v="' + m + '">' + m + " min</button>").join("") + "</div></div>";
+  h += '<button class="btn pri big block" data-act="mdStart">▶ Start ' + md.mins + " min · " + esc(chosen.name) + "</button>";
+  const s = monday(Date.now()), week = (db.meditateLog || []).filter((x) => x.t >= s).slice().reverse();
+  if (week.length) {
+    h += '<div class="card"><div class="h3">This week</div>' + week.map((x) => '<div class="row" style="min-height:34px"><b style="width:74px">' + fmtD(x.t) + '</b><span class="grow">' + esc(sitOf(x.sitId).name) + '</span><span class="muted">' + fmtMin(x.secs) + "</span></div>").join("") + "</div>";
+  }
+  return h;
+}
+function mdFinish(completed) {
+  const md = ui.md; if (!md || !md.running) return;
+  const secs = Math.round((Date.now() - md.start) / 1000); md.running = false;
+  if (secs >= 20) update((d) => { d.meditateLog = d.meditateLog || []; d.meditateLog.push({ id: uid(), t: Date.now(), sitId: md.sit, secs }); });
+  if (completed) { alarm(); toast("Done: " + fmtMin(secs) + " · " + sitOf(md.sit).name); }
+  if (ui.sec === "meditate") render();
+}
+function paintMeditate() {
+  const md = ui.md; if (!md || !md.running || ui.sec !== "meditate") return;
+  const el = Date.now() - md.start, total = md.mins * 60000;
+  if (el >= total) { mdFinish(true); return; }
+  const left = Math.ceil((total - el) / 1000);
+  const L = $("#mdL"), S = $("#mdS"), T = $("#mdT");
+  if (L) L.textContent = "Sit";
+  if (S) S.textContent = clock(left);
+  if (T) T.textContent = clock(left) + " left";
+}
+function stopMeditateQuiet() { if (ui.md && ui.md.running) mdFinish(false); }
+
+/* ---------------- Sleep ----------------
+   A morning log: bedtime, wake time, how rested you felt, an optional note.
+   Duration is worked out for you. Feeds the Me weekly snapshot and Stats. */
+const RESTED = [[1, "Very poor"], [2, "Poor"], [3, "OK"], [4, "Good"], [5, "Great"]];
+const restLabel = (n) => (RESTED.find((x) => x[0] === n) || [0, ""])[1];
+function sleepMins(bed, wake) {
+  const p = (s) => { const m = String(s || "").match(/^(\d{1,2}):(\d{2})$/); return m ? (+m[1]) * 60 + (+m[2]) : null; };
+  const a = p(bed), b = p(wake); if (a == null || b == null) return null;
+  let w = b; if (w <= a) w += 24 * 60; return w - a;
+}
+function fmtSleep(mins) {
+  if (mins == null) return "—";
+  const h = Math.floor(mins / 60), m = Math.round(mins % 60);
+  return h ? h + " h" + (m ? " " + m + " m" : "") : m + " m";
+}
+function sleepByDate(iso) { return (db.sleepLog || []).find((x) => x.date === iso); }
+function slpForm() { return ui.slp || (ui.slp = slpDefaults()); }
+function slpDefaults() {
+  const today = isoDay(Date.now()), cur = sleepByDate(today);
+  if (cur) return { id: cur.id, date: cur.date, bed: cur.bed, wake: cur.wake, rest: cur.rest, notes: cur.notes || "" };
+  return { id: null, date: today, bed: "", wake: "", rest: 0, notes: "" };
+}
+function slpWeekEntries(at) {
+  const start = monday(at || Date.now()), end = start + 7 * 864e5;
+  return (db.sleepLog || []).filter((x) => { const t = dayT(x.date); return t >= start && t < end; });
+}
+function slpWeekSummary() {
+  const l = slpWeekEntries();
+  if (!l.length) return null;
+  const avg = Math.round(l.reduce((a, x) => a + (x.mins || 0), 0) / l.length);
+  const rest = l.filter((x) => x.rest); const rAvg = rest.length ? (rest.reduce((a, x) => a + x.rest, 0) / rest.length) : null;
+  return { n: l.length, avg, rAvg };
+}
+function vSleep() {
+  const f = slpForm(), dur = sleepMins(f.bed, f.wake), editing = !!f.id;
+  let h = '<div class="card"><div class="h3">' + (editing ? "Edit last night" : "How did you sleep?") + "</div>" +
+    '<div class="muted" style="margin-bottom:8px">A morning log: bedtime, wake time and how rested you felt. Nothing is sent anywhere.</div>' +
+    '<label class="muted">Morning of<input class="f" type="date" data-in="slpf" data-k="date" value="' + esc(f.date || "") + '"></label>' +
+    '<div class="grid2" style="margin-top:8px"><label class="muted">Bedtime<input class="f" type="time" data-in="slpf" data-k="bed" value="' + esc(f.bed || "") + '"></label>' +
+    '<label class="muted">Wake time<input class="f" type="time" data-in="slpf" data-k="wake" value="' + esc(f.wake || "") + '"></label></div>' +
+    (dur != null ? '<div class="muted" style="margin-top:8px">Duration <b>' + fmtSleep(dur) + "</b></div>" : '<div class="muted" style="margin-top:8px">Add both times to see the duration.</div>') +
+    '<div class="muted" style="margin-top:10px;font-weight:800">How rested</div><div class="chips">' + RESTED.map(([n, l]) => '<button class="chip' + (f.rest === n ? " on" : "") + '" data-act="slpRest" data-v="' + n + '">' + l + "</button>").join("") + "</div>" +
+    '<label class="muted" style="display:block;margin-top:8px">Notes (optional)<input class="f" data-in="slpf" data-k="notes" value="' + esc(f.notes || "") + '" placeholder="A short note, if you want one"></label>' +
+    '<div class="row" style="margin-top:10px"><button class="btn pri grow" data-act="slpSave">' + (editing ? "Save changes" : "Save night") + "</button>" +
+    (editing ? '<button class="btn' + (armed("delslp" + f.id) ? " armed" : "") + '" data-act="slpDel">' + (armed("delslp" + f.id) ? "Delete?" : "🗑") + "</button>" : "") +
+    (editing ? '<button class="btn" data-act="slpNew">New</button>' : "") + "</div></div>";
+  const wk = slpWeekSummary();
+  h += '<div class="card"><div class="h3">This week</div>' + (wk
+    ? '<div class="grid2"><div class="stat"><b>' + fmtSleep(wk.avg) + '</b><span class="muted">Average duration (' + wk.n + " night" + (wk.n === 1 ? "" : "s") + ")</span></div>" +
+      '<div class="stat"><b>' + (wk.rAvg != null ? (Math.round(wk.rAvg * 10) / 10) + " / 5" : "—") + '</b><span class="muted">Average restedness</span></div></div>'
+    : '<div class="muted">No nights logged this week yet.</div>') + "</div>";
+  const all = (db.sleepLog || []).slice().sort((a, b) => b.date.localeCompare(a.date) || (b.wake || "").localeCompare(a.wake || ""));
+  if (all.length) {
+    h += '<div class="card"><div class="h3">Recent nights</div>' + all.slice(0, 14).map((x) =>
+      '<button class="list-item" data-act="slpOpen" data-id="' + x.id + '"><span class="grow"><b>' + fmtD(dayT(x.date)) + '</b><br><span class="muted">' + esc(x.bed || "—") + " – " + esc(x.wake || "—") + (x.rest ? " · " + restLabel(x.rest) : "") + (x.notes ? " · " + esc(x.notes) : "") + '</span></span><span class="tag">' + fmtSleep(x.mins) + "</span></button>").join("") + "</div>";
+  }
+  return h;
+}
+function slpSave() {
+  const f = slpForm(), dur = sleepMins(f.bed, f.wake);
+  if (!f.date) { toast("Add the morning date"); return; }
+  if (dur == null) { toast("Add a bedtime and a wake time"); return; }
+  if (dur < 30 || dur > 20 * 60) { toast("That duration looks off. Check the times."); return; }
+  update((d) => {
+    d.sleepLog = d.sleepLog || [];
+    const rec = { id: f.id || uid(), date: f.date, bed: f.bed, wake: f.wake, mins: dur, rest: f.rest || 0, notes: (f.notes || "").trim() };
+    const i = d.sleepLog.findIndex((x) => x.id === rec.id || x.date === rec.date);
+    if (i >= 0) { rec.id = d.sleepLog[i].id; d.sleepLog[i] = rec; } else d.sleepLog.push(rec);
+    ui.slp = { id: rec.id, date: rec.date, bed: rec.bed, wake: rec.wake, rest: rec.rest, notes: rec.notes };
+  });
+  toast("Sleep logged: " + fmtSleep(dur)); render();
+}
+
 /* ---------------- Me: weekly snapshot ---------------- */
 function weeklySnapshot() {
   const p = db.profile || {}, bw = (db.body || []).filter((e) => e.weight != null).sort((a, b) => a.date.localeCompare(b.date)), lw = bw[bw.length - 1];
@@ -1389,17 +1685,24 @@ function weeklySnapshot() {
   h += '<div class="snap-row"><span class="snap-l">Zone 2 minutes</span><span class="snap-v"><b>' + wk.z2 + "</b>" + (useT ? ' <small>/ ' + tgt + "</small>" : "") + "</span></div>";
   if (useT) h += '<div class="srbar"><div style="width:' + Math.max(0, Math.min(100, Math.round((wk.z2 / tgt) * 100))) + '%"></div></div>';
   else h += '<div class="muted snap-s">This week so far</div>';
+  if (feat("sleepSnapshot") !== false) {
+    const last = (db.sleepLog || []).slice().sort((a, b) => b.date.localeCompare(a.date))[0];
+    const sum = slpWeekSummary();
+    h += '<div class="snap-row"><span class="snap-l">Sleep</span><span class="snap-v">' + (last ? "<b>" + fmtSleep(last.mins) + "</b>" : "<b>—</b>") + "</span></div>";
+    h += '<div class="muted snap-s">' + (last ? "Last night · " + fmtD(dayT(last.date)) + (last.rest ? " · " + restLabel(last.rest) : "") + (sum && sum.n > 1 ? " · this week avg " + fmtSleep(sum.avg) : "") : "No nights logged yet. Add one under Sleep.") + "</div>";
+  }
   return h + nutritionSnapRows() + "</div>";
 }
 
 /* ---------------- Settings: My lists ---------------- */
 function vMyLists() {
-  const w = libRoutines().filter((t) => myOn("workouts", t.id) && !t._virtual).length, e = (db.kit || []).filter((k) => eqAvail(k.id)).length, s = db.stretchRoutines.filter((r) => myOn("stretching", r.id)).length + db.stretches.filter((m) => myOn("stretching", m.id)).length;
+  const w = libRoutines().filter((t) => myOn("workouts", t.id) && !t._virtual).length, e = (db.kit || []).filter((k) => eqAvail(k.id)).length, s = db.stretchRoutines.filter((r) => myOn("stretching", r.id)).length + db.stretches.filter((m) => myOn("stretching", m.id)).length, m = (db.sits || []).filter((x) => myOn("sits", x.id)).length;
   return '<div class="card"><div class="h3">My lists</div><div class="muted" style="margin-bottom:6px">Each profile picks what it uses from the libraries. Switches live on each item, inside the section.</div>' +
     '<button class="btn block left" data-act="openMy" data-v="workouts"><span class="grow">My Workouts</span><span class="muted">' + w + ' on ›</span></button>' +
     '<button class="btn block left" data-act="openMy" data-v="equipment"><span class="grow">My Equipment</span><span class="muted">' + e + ' on ›</span></button>' +
     '<button class="btn block left" data-act="openMy" data-v="stretching"><span class="grow">My Stretching</span><span class="muted">' + s + ' on ›</span></button>' +
-    '<button class="btn block' + (armed("resetmy") ? " armed" : "") + '" data-act="resetMy">' + (armed("resetmy") ? "Tap again to reset all three lists" : "Reset my lists to the starter defaults") + "</button>" +
+    '<button class="btn block left" data-act="openMy" data-v="sits"><span class="grow">My Sits</span><span class="muted">' + m + ' on ›</span></button>' +
+    '<button class="btn block' + (armed("resetmy") ? " armed" : "") + '" data-act="resetMy">' + (armed("resetmy") ? "Tap again to reset the lists" : "Reset my lists to the starter defaults") + "</button>" +
     '<div class="muted" style="margin-top:6px">Reset switches off the starter items and keeps everything you made yourself. Nothing is deleted.</div></div>';
 }
 
@@ -1419,16 +1722,18 @@ const A4 = {
     const v = el.dataset.v; ui.setPage = null; ui.arm = null;
     if (v === "workouts") { ui.sec = "workout"; ui.tab = "routines"; ui.rtSeg = "my"; }
     else if (v === "equipment") { ui.sec = "workout"; ui.tab = "equipment"; ui.eqSeg = "my"; }
+    else if (v === "sits") { ui.sec = "meditate"; ui.mdSeg = "my"; }
     else { ui.sec = "stretch"; ui.stSeg = "my"; }
     render(); window.scrollTo(0, 0);
   },
   resetMy: () => twoTap("resetmy", () => {
     update((d) => {
-      d.my = { workouts: {}, equipment: {}, stretching: defaultMyStretching() };
+      d.my = { workouts: {}, equipment: {}, stretching: defaultMyStretching(), sits: defaultMySits() };
       /* things you made or imported yourself stay switched on; only the starter items go back to defaults */
       d.templates.forEach((t) => { if (!/^prog-/.test(t.id)) d.my.workouts[t.id] = true; });
       d.kit.forEach((k) => { if (!/^eq-/.test(k.id)) d.my.equipment[k.id] = true; });
       d.stretches.concat(d.stretchRoutines).forEach((x) => { if (!SEED_ID.test(x.id)) d.my.stretching[x.id] = true; });
+      (d.sits || []).forEach((x) => { if (!SEED_ID.test(x.id)) d.my.sits[x.id] = true; });
     });
     toast("My lists reset to the starter defaults"); render();
   }),
@@ -1476,22 +1781,39 @@ const A4 = {
   brPat: (el) => { ui.br.pat = el.dataset.v; render(); },
   brMins: (el) => { ui.br.mins = I(el, "v"); render(); },
   brStart: () => { Object.assign(ui.br, { running: true, start: Date.now(), lastPh: -1 }); render(); paintBreathe(); },
-  brStop: () => { brFinish(false); }
+  brStop: () => { brFinish(false); },
+  /* meditate */
+  mdPick: (el) => { ui.md = ui.md || { sit: "md-quiet-sit", mins: 5, running: false }; ui.md.sit = el.dataset.id; ui.mdSeg = "my"; render(); },
+  mdMins: (el) => { ui.md = ui.md || { sit: "md-quiet-sit", mins: 5, running: false }; ui.md.mins = I(el, "v"); render(); },
+  mdStart: () => { ui.md = ui.md || { sit: "md-quiet-sit", mins: 5 }; Object.assign(ui.md, { running: true, start: Date.now() }); syncWakeLock(); render(); paintMeditate(); },
+  mdStop: () => { mdFinish(false); },
+  /* sleep */
+  slpRest: (el) => { slpForm().rest = I(el, "v"); keepScroll(render); },
+  slpSave: () => slpSave(),
+  slpNew: () => { ui.slp = { id: null, date: isoDay(Date.now()), bed: "", wake: "", rest: 0, notes: "" }; render(); window.scrollTo(0, 0); },
+  slpOpen: (el) => { const x = (db.sleepLog || []).find((r) => r.id === el.dataset.id); if (x) { ui.slp = { id: x.id, date: x.date, bed: x.bed, wake: x.wake, rest: x.rest || 0, notes: x.notes || "" }; render(); window.scrollTo(0, 0); } },
+  slpDel: () => {
+    const f = slpForm(); if (!f.id) return;
+    twoTap("delslp" + f.id, () => { update((d) => { d.sleepLog = (d.sleepLog || []).filter((x) => x.id !== f.id); }); ui.slp = slpDefaults(); toast("Night removed"); render(); });
+  }
 };
 const IN4 = {
   fq: (el) => {
     const s = el.dataset.s, box = document.getElementById("fl-" + s); F(s).q = el.value;
     if (s === "eq") { if (box) box.innerHTML = eqRows(ui.eqSeg || "my"); return; }
+    if (s === "md") { if (box) box.innerHTML = sitRows("lib"); return; }
     const fn = { wm: myRoutineList, wl: libRoutineList, sm: stMyList, sl: stLibList }[s]; if (box && fn) box.innerHTML = fn();
   },
   fEq: (el) => { F(el.dataset.s).eq = el.value; render(); },
   newSt: (el) => { if (ui.newSt) ui.newSt[el.dataset.k] = el.value; },
   sb: (el) => { if (ui.sb) ui.sb[el.dataset.k] = el.value; },
   sbsecs: (el) => { if (ui.sb) { const v = num(el.value); ui.sb.items[I(el, "e")].secs = v != null && v >= 5 ? Math.round(v) : null; } },
-  sbq: (el) => { if (ui.sb) { ui.sb.q = el.value; const b = $("#sbList"); if (b) b.innerHTML = sbRows(el.value.toLowerCase()); } }
+  sbq: (el) => { if (ui.sb) { ui.sb.q = el.value; const b = $("#sbList"); if (b) b.innerHTML = sbRows(el.value.toLowerCase()); } },
+  slpf: (el) => { const f = slpForm(); f[el.dataset.k] = el.value; if (el.dataset.k === "bed" || el.dataset.k === "wake" || el.dataset.k === "date") keepScroll(render); }
 };
 
 function stopBreatheQuiet() { if (ui.br && ui.br.running) brFinish(false); }
+function stopQuietTimers() { stopBreatheQuiet(); stopMeditateQuiet(); }
 IN4.pickEq = (el) => { if (ui.pick) { ui.pick.eq = el.value; renderSheet(); } };
 
 /* ---------------- UI state (not saved) ---------------- */
@@ -1593,7 +1915,7 @@ let wakeLock = null;
 /* Keep the screen on during a workout (where the browser supports it). */
 async function syncWakeLock() {
   try {
-    const want = db.active && db.settings.awake && document.visibilityState === "visible";
+    const want = ((db.active && db.settings.awake) || (ui.md && ui.md.running) || (ui.br && ui.br.running)) && document.visibilityState === "visible";
     if (want && !wakeLock && navigator.wakeLock) { wakeLock = await navigator.wakeLock.request("screen"); wakeLock.addEventListener("release", () => (wakeLock = null)); }
     if (!want && wakeLock) { wakeLock.release(); wakeLock = null; }
   } catch (e) { wakeLock = null; }
@@ -1769,8 +2091,9 @@ function restore(text, mode) {
     d.exercises = mergeIn(d.exercises, j.exercises); d.workouts = mergeIn(d.workouts, j.workouts); d.templates = mergeIn(d.templates, j.templates); d.body = mergeIn(d.body, j.body); d.bp = mergeIn(d.bp || [], j.bp); d.kit = mergeIn(d.kit || [], j.kit);
     d.stretches = mergeIn(d.stretches || [], j.stretches); d.stretchRoutines = mergeIn(d.stretchRoutines || [], j.stretchRoutines);
     d.stretchLog = mergeIn(d.stretchLog || [], j.stretchLog); d.breathLog = mergeIn(d.breathLog || [], j.breathLog);
-    d.my = d.my || { workouts: {}, equipment: {}, stretching: {} };
-    ["workouts", "equipment", "stretching"].forEach((k) => { d.my[k] = Object.assign(d.my[k] || {}, (j.my || {})[k] || {}); });
+    d.sits = mergeIn(d.sits || [], j.sits); d.meditateLog = mergeIn(d.meditateLog || [], j.meditateLog); d.sleepLog = mergeIn(d.sleepLog || [], j.sleepLog);
+    d.my = d.my || { workouts: {}, equipment: {}, stretching: {}, sits: {} };
+    ["workouts", "equipment", "stretching", "sits"].forEach((k) => { d.my[k] = Object.assign(d.my[k] || {}, (j.my || {})[k] || {}); });
     nutMerge(d, j);
     tagExercises(d); (d.kit || []).forEach((k) => { if (k.custom === undefined) k.custom = !SEED_ID.test(k.id); });
     if (j.settings) Object.assign(d.settings, j.settings);
@@ -2387,6 +2710,7 @@ function sKitEdit() {
   const names = (k.exIds || []).map((id) => { const ex = exOf(id); return '<div class="row" style="margin-top:4px"><span class="grow">' + esc(ex.name) + '</span><button class="btn sm" data-act="kitUnlink" data-id="' + id + '">Remove</button></div>'; }).join("");
   return '<div class="card" style="margin-top:12px;border-color:var(--acc)"><div class="h3">' + (exists ? "Edit equipment" : "New equipment") + "</div>" +
     '<label class="muted">Name<input class="f" data-in="kitf" data-k="name" value="' + esc(k.name || "") + '" placeholder="e.g. Landmine attachment"></label>' +
+    '<label class="muted" style="display:block;margin-top:8px">Category<select class="f" data-in="kitf" data-k="cat">' + EQ_CATS.map((c) => '<option value="' + esc(c) + '"' + ((k.cat || "Conditioning") === c ? " selected" : "") + ">" + esc(c) + "</option>").join("") + "</select></label>" +
     '<label class="muted" style="display:block;margin-top:8px">Notes<input class="f" data-in="kitf" data-k="notes" value="' + esc(k.notes || "") + '" placeholder="What you use it for"></label>' +
     '<div class="muted" style="margin-top:10px;font-weight:800">Exercises that need it</div>' + (names || '<div class="muted">None yet.</div>') +
     '<button class="btn block" data-act="kitPickEx">+ Link exercises</button>' +
@@ -2421,10 +2745,8 @@ const SECTIONS = [
   { id: "me", name: "Me", blurb: "Profile and stats", live: true },
   { id: "breathe", name: "Breathe", blurb: "A simple timer with a few patterns", live: true },
   { id: "nutrition", name: "Nutrition", blurb: "Food, water, supplements and alcohol", live: true },
-  { id: "meditate", name: "Meditate", blurb: "A quiet timer", live: false,
-    plan: ["A quiet timer with a soft bell", "An optional daily Stoic reflection to sit with", "A session log that feeds into Stats"] },
-  { id: "sleep", name: "Sleep", blurb: "A simple morning log", live: false,
-    plan: ["A quick log of bedtime, wake time and how rested you feel", "Sleep trends alongside your training and blood pressure", "Everything stays on this device"] }
+  { id: "meditate", name: "Meditate", blurb: "A quiet timer and a few sits", live: true },
+  { id: "sleep", name: "Sleep", blurb: "A simple morning log", live: true }
 ];
 const secOf = (id) => SECTIONS.find((s) => s.id === id);
 
@@ -2495,7 +2817,14 @@ function statCards() {
   const bw = (db.body || []).filter((e) => e.weight != null).sort((a, b) => a.date.localeCompare(b.date)), lw = bw[bw.length - 1];
   out.push('<div class="card"><div class="row"><div class="h3 grow" style="margin:0">' + icon("stats", "ti sm") + ' Body</div><button class="btn sm" data-act="stTab" data-v="body">Open ›</button></div>' +
     (lw ? '<div class="stat" style="margin-top:10px"><b>' + fN(lw.weight) + ' kg</b><span class="muted">Latest weight · ' + fmtD(dayT(lw.date)) + (bw.length > 1 ? " · " + (lw.weight - bw[0].weight >= 0 ? "+" : "") + fN(r2(lw.weight - bw[0].weight)) + " kg since first entry" : "") + "</span></div>" : '<div class="muted" style="margin-top:8px">No measurements yet.</div>') + "</div>");
-  SECTIONS.filter((x) => !x.live).forEach((x) => out.push('<div class="card soon-row">' + icon(x.id, "ti sm") + '<span class="grow"><b>' + x.name + '</b></span><span class="soon-tag">Coming soon</span></div>'));
+  const mdW = monday(Date.now()), mdL = (db.meditateLog || []).filter((x) => x.t >= mdW);
+  out.push('<div class="card"><div class="row"><div class="h3 grow" style="margin:0">' + icon("meditate", "ti sm") + ' Meditate</div><button class="btn sm" data-act="go" data-v="meditate">Open ›</button></div>' +
+    '<div class="grid2" style="margin-top:10px"><div class="stat"><b>' + mdL.length + '</b><span class="muted">Sits this week</span></div>' +
+    '<div class="stat"><b>' + Math.round(mdL.reduce((a, x) => a + (x.secs || 0), 0) / 60) + ' min</b><span class="muted">Minutes this week</span></div></div></div>');
+  const slp = slpWeekSummary(), lastS = (db.sleepLog || []).slice().sort((a, b) => b.date.localeCompare(a.date))[0];
+  out.push('<div class="card"><div class="row"><div class="h3 grow" style="margin:0">' + icon("sleep", "ti sm") + ' Sleep</div><button class="btn sm" data-act="go" data-v="sleep">Open ›</button></div>' +
+    (lastS ? '<div class="grid2" style="margin-top:10px"><div class="stat"><b>' + fmtSleep(lastS.mins) + '</b><span class="muted">Last night' + (lastS.rest ? " · " + restLabel(lastS.rest) : "") + '</span></div>' +
+      '<div class="stat"><b>' + (slp ? fmtSleep(slp.avg) : "—") + '</b><span class="muted">Average this week' + (slp ? " (" + slp.n + ")" : "") + "</span></div></div>" : '<div class="muted" style="margin-top:8px">No nights logged yet.</div>') + "</div>");
   return out;
 }
 function vStatsOverview() {
@@ -2583,6 +2912,8 @@ function render() {
   else if (inWorkout) { title = db.active && ui.tab === "workout" ? "Workout in progress" : TITLES[ui.tab]; v = { workout: vWorkout, routines: vRoutines, history: vHistory, exercises: vExercises, equipment: vEquipment, options: vWorkoutOpts }[ui.tab] || vWorkout; }
   else if (sec === "stretch") { title = "Stretch"; v = vStretch; }
   else if (sec === "breathe") { title = "Breathe"; v = vBreathe; }
+  else if (sec === "meditate") { title = "Meditate"; v = vMeditate; }
+  else if (sec === "sleep") { title = "Sleep"; v = vSleep; }
   else if (sec === "nutrition") { title = "Nutrition"; v = vNutrition; }
   else if (sec === "me") { title = "Me"; v = vMe; }
   else if (sec === "install") { title = "Add to Home Screen"; v = vInstall; }
@@ -2702,11 +3033,11 @@ const A = {
   rbKind: (el) => { const we = ui.rb.exercises[I(el, "e")]; we.kind = we.kind === "posture" ? "yates" : "posture"; renderSheet(); },
   /* history, week, body, BP */
     goWeek: () => { ui.sec = "me"; ui.stTab = "week"; ui.weekOff = 0; render(); window.scrollTo(0, 0); },
-  go: (el) => { stopBreatheQuiet(); closeSheet(); ui.arm = null; ui.more = null; ui.sec = el.dataset.v === "stats" ? "me" : el.dataset.v; ui.setPage = null; render(); window.scrollTo(0, 0); },
+  go: (el) => { stopQuietTimers(); closeSheet(); ui.arm = null; ui.more = null; ui.sec = el.dataset.v === "stats" ? "me" : el.dataset.v; ui.setPage = null; render(); window.scrollTo(0, 0); },
   home: () => {
     if (ui.sec === "settings" && ui.setPage) { ui.setPage = null; ui.secForm = {}; render(); window.scrollTo(0, 0); return; }
     if (ui.picking && ui.currentUnlocked && meta.currentId) { ui.picking = false; ui.adding = false; ui.unlockId = null; ui.sec = "home"; render(); window.scrollTo(0, 0); return; }
-    stopBreatheQuiet(); closeSheet(); ui.arm = null; ui.more = null; ui.sec = "home"; ui.setPage = null; render(); window.scrollTo(0, 0);
+    stopQuietTimers(); closeSheet(); ui.arm = null; ui.more = null; ui.sec = "home"; ui.setPage = null; render(); window.scrollTo(0, 0);
   },
   stTab: (el) => { ui.stTab = el.dataset.v; ui.arm = null; render(); },
   weekNav: (el) => { ui.weekOff = Math.max(0, (ui.weekOff || 0) + I(el, "v")); render(); },
@@ -2833,12 +3164,12 @@ const A = {
   emailResetStub: () => { requestEmailReset(); },
 
   /* kit */
-  kitNew: () => { ui.kitEdit = { id: uid(), name: "", notes: "", kind: "attachment", exIds: [] }; render(); },
+  kitNew: () => { ui.kitEdit = { id: uid(), name: "", notes: "", kind: "Conditioning", cat: "Conditioning", exIds: [] }; render(); },
   kitEdit: (el) => { const k = (db.kit || []).find((x) => x.id === el.dataset.id); if (k) { ui.kitEdit = clone(k); ui.kitEdit.exIds = db.exercises.filter((e) => (e.needs || []).includes(k.id)).map((e) => e.id); render(); } },
   kitCancel: () => { ui.kitEdit = null; render(); },
   kitSave: () => {
     const k = ui.kitEdit; if (!k || !(k.name || "").trim()) { toast("Give the item a name"); return; }
-    k.name = k.name.trim(); k.notes = (k.notes || "").trim(); k.exIds = k.exIds || [];
+    k.name = k.name.trim(); k.notes = (k.notes || "").trim(); k.exIds = k.exIds || []; k.cat = k.cat || k.kind || "Conditioning"; k.kind = k.cat;
     update((d) => {
       d.kit = d.kit || []; const i = d.kit.findIndex((x) => x.id === k.id);
       if (i >= 0) { k.custom = d.kit[i].custom; d.kit[i] = k; } else { k.custom = true; d.kit.push(k); d.my.equipment[k.id] = true; }
@@ -3363,7 +3694,7 @@ function wire() {
   });
   document.addEventListener("visibilitychange", () => { syncWakeLock(); paintTimers(); });
   setInterval(paintTimers, 500);
-  setInterval(() => { paintStretch(); paintBreathe(); }, 150);
+  setInterval(() => { paintStretch(); paintBreathe(); paintMeditate(); }, 150);
 }
 function showUpdateBanner() {
   if (document.getElementById("updateBar")) return;

@@ -352,3 +352,6 @@ select.f { appearance: auto; }
 /* v1.3.3: visually hidden labels (still real <label for>), and a PIN drawn as dots without type=password */
 .sr { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
 .pin-mask { -webkit-text-security: disc; text-security: disc; }
+
+/* v1.3.4 Meditate: a still circle, not a breathing pulse */
+.md-still { transform: scale(.86) !important; opacity: .9; transition: none; }
