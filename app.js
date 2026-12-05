@@ -7,6 +7,11 @@
      soon). Tiles are hideable. A small Switch control sits on the Me tile
      only when Shared device mode is on (off by default). Reminders sit
      below the tiles.
+   - v1.3.7: Exercises splits into My Exercises and a shared Exercise Library
+     (versioned with libV, new entries arrive on update and nothing a profile
+     has is ever removed). Exercises carry a category, a muscle group and the
+     equipment ids they need. Whatever a profile already used (logged, in a
+     routine, or its own) is moved into My Exercises once.
    - v1.3.6: One shared Equipment Library for every profile, owner-populated.
      New generic items (Smith half cage with dual cables, second bumper set,
      kneeling ab crunch, reverse hyper / back extension combo, knee pad, band
@@ -58,7 +63,7 @@
    ===================================================================== */
 "use strict";
 
-const APP_VERSION = "1.3.6";
+const APP_VERSION = "1.3.7";
 const KEY = "motarete.v1";
 const LEGACY_KEY = "motgym.v1";   // MOT Gym, copied in once on first launch
 const LEGACY_IDB = "motgym";
@@ -76,6 +81,516 @@ const SEED = {
   Core: ["Crunch", "Cable Crunch", "Sit Up", "Decline Crunch", "Hanging Leg Raise", "Hanging Knee Raise", "Ab Wheel Rollout", "Russian Twist", "Pallof Press (Cable)", "Plank:duration", "Side Plank:duration", "Dead Hang:duration"],
   Cardio: ["Treadmill Run:cardio", "Treadmill Walk (Incline):cardio", "Outdoor Run:cardio", "Outdoor Walk:cardio", "Cycling (Stationary):cardio", "Rowing Machine:cardio", "Elliptical:cardio", "Stair Climber:cardio", "Assault Bike:cardio", "Skipping Rope:duration"]
 };
+const EXLIB = [  // [name, category, muscle group, type (w weight, d duration, c cardio), kit ids]. Ids are x-<slug>. Add rows to grow the library; nothing a profile has is ever removed.
+  ["Back Squat (Low Bar)", "Barbell", "Legs", "w", ["eq-barbell"]],
+  ["Pause Squat (Barbell)", "Barbell", "Legs", "w", ["eq-barbell"]],
+  ["Zercher Squat (Barbell)", "Barbell", "Legs", "w", ["eq-barbell"]],
+  ["Overhead Squat (Barbell)", "Barbell", "Legs", "w", ["eq-barbell"]],
+  ["Split Squat (Barbell)", "Barbell", "Legs", "w", ["eq-barbell"]],
+  ["Reverse Lunge (Barbell)", "Barbell", "Legs", "w", ["eq-barbell"]],
+  ["Walking Lunge (Barbell)", "Barbell", "Legs", "w", ["eq-barbell"]],
+  ["Good Morning (Barbell)", "Barbell", "Back", "w", ["eq-barbell"]],
+  ["Stiff-Leg Deadlift (Barbell)", "Barbell", "Legs", "w", ["eq-barbell"]],
+  ["Deficit Deadlift (Barbell)", "Barbell", "Back", "w", ["eq-barbell"]],
+  ["Snatch-Grip Deadlift (Barbell)", "Barbell", "Back", "w", ["eq-barbell"]],
+  ["Hip Thrust (Hip-Thrust Bench)", "Barbell", "Legs", "w", ["eq-barbell", "eq-hipthrust"]],
+  ["Glute Bridge (Barbell)", "Barbell", "Legs", "w", ["eq-barbell", "eq-mat"]],
+  ["Pendlay Row (Barbell)", "Barbell", "Back", "w", ["eq-barbell"]],
+  ["Yates Row (Barbell)", "Barbell", "Back", "w", ["eq-barbell"]],
+  ["Underhand Row (Barbell)", "Barbell", "Back", "w", ["eq-barbell"]],
+  ["Push Press (Barbell)", "Barbell", "Shoulders", "w", ["eq-barbell"]],
+  ["Seated Overhead Press (Barbell)", "Barbell", "Shoulders", "w", ["eq-barbell", "eq-bench"]],
+  ["Floor Press (Barbell)", "Barbell", "Chest", "w", ["eq-barbell"]],
+  ["Pause Bench Press (Barbell)", "Barbell", "Chest", "w", ["eq-barbell", "eq-bench"]],
+  ["Reverse Curl (Barbell)", "Barbell", "Arms", "w", ["eq-barbell"]],
+  ["Lying Triceps Extension (Barbell)", "Barbell", "Arms", "w", ["eq-barbell", "eq-bench"]],
+  ["Standing Calf Raise (Barbell)", "Barbell", "Legs", "w", ["eq-barbell"]],
+  ["Power Clean (Barbell)", "Barbell", "Legs", "w", ["eq-barbell"]],
+  ["Hang Clean (Barbell)", "Barbell", "Legs", "w", ["eq-barbell"]],
+  ["Power Snatch (Barbell)", "Barbell", "Legs", "w", ["eq-barbell"]],
+  ["Clean and Jerk (Barbell)", "Barbell", "Legs", "w", ["eq-barbell"]],
+  ["Thruster (Barbell)", "Barbell", "Legs", "w", ["eq-barbell"]],
+  ["EZ Bar Reverse Curl", "Barbell", "Arms", "w", ["eq-ezbar"]],
+  ["EZ Bar Preacher Curl", "Barbell", "Arms", "w", ["eq-ezbar", "eq-preacher"]],
+  ["EZ Bar Spider Curl", "Barbell", "Arms", "w", ["eq-ezbar", "eq-bench"]],
+  ["EZ Bar Upright Row", "Barbell", "Shoulders", "w", ["eq-ezbar"]],
+  ["EZ Bar Overhead Triceps Extension", "Barbell", "Arms", "w", ["eq-ezbar"]],
+  ["EZ Bar Bent Over Row", "Barbell", "Back", "w", ["eq-ezbar"]],
+  ["Trap-Bar Shrug", "Barbell", "Back", "w", ["eq-trapbar"]],
+  ["Trap-Bar Squat", "Barbell", "Legs", "w", ["eq-trapbar"]],
+  ["Trap-Bar Romanian Deadlift", "Barbell", "Legs", "w", ["eq-trapbar"]],
+  ["Trap-Bar Farmer's Carry", "Barbell", "Other", "d", ["eq-trapbar"]],
+  ["Trap-Bar Reverse Lunge", "Barbell", "Legs", "w", ["eq-trapbar"]],
+  ["Landmine Press (Single Arm)", "Barbell", "Shoulders", "w", ["eq-landmine"]],
+  ["Landmine Row", "Barbell", "Back", "w", ["eq-landmine"]],
+  ["Landmine Reverse Lunge", "Barbell", "Legs", "w", ["eq-landmine"]],
+  ["Landmine Split Squat", "Barbell", "Legs", "w", ["eq-landmine"]],
+  ["Landmine Single-Leg RDL", "Barbell", "Legs", "w", ["eq-landmine"]],
+  ["Landmine Meadows Row", "Barbell", "Back", "w", ["eq-landmine"]],
+  ["Landmine Floor Press", "Barbell", "Chest", "w", ["eq-landmine"]],
+  ["Landmine Lateral Raise", "Barbell", "Shoulders", "w", ["eq-landmine"]],
+  ["Safety Bar Squat", "Barbell", "Legs", "w", ["eq-ssb"]],
+  ["Safety Bar Good Morning", "Barbell", "Back", "w", ["eq-ssb"]],
+  ["Swiss Bar Neutral-Grip Press", "Barbell", "Chest", "w", ["eq-swiss", "eq-bench"]],
+  ["Swiss Bar Overhead Press", "Barbell", "Shoulders", "w", ["eq-swiss"]],
+  ["Swiss Bar Row", "Barbell", "Back", "w", ["eq-swiss"]],
+  ["Swiss Bar Triceps Extension", "Barbell", "Arms", "w", ["eq-swiss", "eq-bench"]],
+  ["Hip Thrust (Adjustable Bench)", "Barbell", "Legs", "w", ["eq-barbell", "eq-bench-fid"]],
+  ["Floor Press (Dumbbell)", "Dumbbell", "Chest", "w", ["eq-dumbbells"]],
+  ["Neutral-Grip Press (Dumbbell)", "Dumbbell", "Chest", "w", ["eq-dumbbells", "eq-bench"]],
+  ["Incline Chest Fly (Dumbbell)", "Dumbbell", "Chest", "w", ["eq-dumbbells", "eq-bench"]],
+  ["Decline Bench Press (Dumbbell)", "Dumbbell", "Chest", "w", ["eq-dumbbells", "eq-bench"]],
+  ["Squeeze Press (Dumbbell)", "Dumbbell", "Chest", "w", ["eq-dumbbells", "eq-bench"]],
+  ["Pullover (Dumbbell)", "Dumbbell", "Chest", "w", ["eq-dumbbells", "eq-bench"]],
+  ["Renegade Row (Dumbbell)", "Dumbbell", "Back", "w", ["eq-dumbbells"]],
+  ["Three-Point Row (Dumbbell)", "Dumbbell", "Back", "w", ["eq-dumbbells", "eq-bench"]],
+  ["Deadlift (Dumbbell)", "Dumbbell", "Legs", "w", ["eq-dumbbells"]],
+  ["Single-Leg Romanian Deadlift (Dumbbell)", "Dumbbell", "Legs", "w", ["eq-dumbbells"]],
+  ["Stiff-Leg Deadlift (Dumbbell)", "Dumbbell", "Legs", "w", ["eq-dumbbells"]],
+  ["Squat (Dumbbell)", "Dumbbell", "Legs", "w", ["eq-dumbbells"]],
+  ["Front Squat (Dumbbell)", "Dumbbell", "Legs", "w", ["eq-dumbbells"]],
+  ["Sumo Squat (Dumbbell)", "Dumbbell", "Legs", "w", ["eq-dumbbells"]],
+  ["Step-Up (Dumbbell)", "Dumbbell", "Legs", "w", ["eq-dumbbells", "eq-bench"]],
+  ["Reverse Lunge (Dumbbell)", "Dumbbell", "Legs", "w", ["eq-dumbbells"]],
+  ["Split Squat (Dumbbell)", "Dumbbell", "Legs", "w", ["eq-dumbbells"]],
+  ["Lateral Lunge (Dumbbell)", "Dumbbell", "Legs", "w", ["eq-dumbbells"]],
+  ["Curtsy Lunge (Dumbbell)", "Dumbbell", "Legs", "w", ["eq-dumbbells"]],
+  ["Hip Thrust (Dumbbell)", "Dumbbell", "Legs", "w", ["eq-dumbbells", "eq-bench"]],
+  ["Glute Bridge (Dumbbell)", "Dumbbell", "Legs", "w", ["eq-dumbbells", "eq-mat"]],
+  ["Standing Calf Raise (Dumbbell)", "Dumbbell", "Legs", "w", ["eq-dumbbells"]],
+  ["Thruster (Dumbbell)", "Dumbbell", "Legs", "w", ["eq-dumbbells"]],
+  ["Snatch (Single Arm, Dumbbell)", "Dumbbell", "Shoulders", "w", ["eq-dumbbells"]],
+  ["Clean and Press (Dumbbell)", "Dumbbell", "Shoulders", "w", ["eq-dumbbells"]],
+  ["Push Press (Dumbbell)", "Dumbbell", "Shoulders", "w", ["eq-dumbbells"]],
+  ["Seated Shoulder Press (Dumbbell)", "Dumbbell", "Shoulders", "w", ["eq-dumbbells", "eq-bench"]],
+  ["Single-Arm Shoulder Press (Dumbbell)", "Dumbbell", "Shoulders", "w", ["eq-dumbbells"]],
+  ["Cuban Press (Dumbbell)", "Dumbbell", "Shoulders", "w", ["eq-dumbbells"]],
+  ["Seated Lateral Raise (Dumbbell)", "Dumbbell", "Shoulders", "w", ["eq-dumbbells", "eq-bench"]],
+  ["Leaning Lateral Raise (Dumbbell)", "Dumbbell", "Shoulders", "w", ["eq-dumbbells"]],
+  ["Zottman Curl (Dumbbell)", "Dumbbell", "Arms", "w", ["eq-dumbbells"]],
+  ["Cross-Body Hammer Curl (Dumbbell)", "Dumbbell", "Arms", "w", ["eq-dumbbells"]],
+  ["Spider Curl (Dumbbell)", "Dumbbell", "Arms", "w", ["eq-dumbbells", "eq-bench"]],
+  ["Seated Curl (Dumbbell)", "Dumbbell", "Arms", "w", ["eq-dumbbells", "eq-bench"]],
+  ["Alternating Curl (Dumbbell)", "Dumbbell", "Arms", "w", ["eq-dumbbells"]],
+  ["Triceps Kickback (Dumbbell)", "Dumbbell", "Arms", "w", ["eq-dumbbells"]],
+  ["Lying Triceps Extension (Dumbbell)", "Dumbbell", "Arms", "w", ["eq-dumbbells", "eq-bench"]],
+  ["Tate Press (Dumbbell)", "Dumbbell", "Arms", "w", ["eq-dumbbells", "eq-bench"]],
+  ["Wrist Extension (Dumbbell)", "Dumbbell", "Arms", "w", ["eq-dumbbells"]],
+  ["Suitcase Carry (Dumbbell)", "Dumbbell", "Other", "d", ["eq-dumbbells"]],
+  ["Overhead Carry (Dumbbell)", "Dumbbell", "Shoulders", "d", ["eq-dumbbells"]],
+  ["Waiter Carry (Dumbbell)", "Dumbbell", "Shoulders", "d", ["eq-dumbbells"]],
+  ["Side Bend (Dumbbell)", "Dumbbell", "Core", "w", ["eq-dumbbells"]],
+  ["Woodchop (Dumbbell)", "Dumbbell", "Core", "w", ["eq-dumbbells"]],
+  ["Dumbbell Swing", "Dumbbell", "Legs", "w", ["eq-dumbbells"]],
+  ["Adjustable Dumbbell Press (Incline)", "Dumbbell", "Chest", "w", ["eq-adj-db", "eq-bench-fid"]],
+  ["Adjustable Dumbbell Row (Single Arm)", "Dumbbell", "Back", "w", ["eq-adj-db"]],
+  ["Kettlebell Swing (Two Hand)", "Kettlebell", "Legs", "w", ["eq-kettlebell"]],
+  ["Kettlebell Swing (One Hand)", "Kettlebell", "Legs", "w", ["eq-kettlebell"]],
+  ["Kettlebell Clean", "Kettlebell", "Legs", "w", ["eq-kettlebell"]],
+  ["Kettlebell Snatch", "Kettlebell", "Shoulders", "w", ["eq-kettlebell"]],
+  ["Kettlebell Press (One Arm)", "Kettlebell", "Shoulders", "w", ["eq-kettlebell"]],
+  ["Kettlebell Push Press", "Kettlebell", "Shoulders", "w", ["eq-kettlebell"]],
+  ["Kettlebell Turkish Get-Up", "Kettlebell", "Other", "w", ["eq-kettlebell"]],
+  ["Kettlebell Halo", "Kettlebell", "Shoulders", "w", ["eq-kettlebell"]],
+  ["Kettlebell Windmill", "Kettlebell", "Core", "w", ["eq-kettlebell"]],
+  ["Kettlebell Front Squat", "Kettlebell", "Legs", "w", ["eq-kettlebell"]],
+  ["Kettlebell Deadlift", "Kettlebell", "Legs", "w", ["eq-kettlebell"]],
+  ["Kettlebell Sumo Deadlift", "Kettlebell", "Legs", "w", ["eq-kettlebell"]],
+  ["Kettlebell Single-Leg Deadlift", "Kettlebell", "Legs", "w", ["eq-kettlebell"]],
+  ["Kettlebell Row (One Arm)", "Kettlebell", "Back", "w", ["eq-kettlebell"]],
+  ["Kettlebell Thruster", "Kettlebell", "Legs", "w", ["eq-kettlebell"]],
+  ["Kettlebell Farmer's Carry", "Kettlebell", "Other", "d", ["eq-kettlebell"]],
+  ["Kettlebell Suitcase Carry", "Kettlebell", "Other", "d", ["eq-kettlebell"]],
+  ["Kettlebell Rack Carry", "Kettlebell", "Other", "d", ["eq-kettlebell"]],
+  ["Kettlebell Overhead Carry", "Kettlebell", "Shoulders", "d", ["eq-kettlebell"]],
+  ["Kettlebell Bottoms-Up Press", "Kettlebell", "Shoulders", "w", ["eq-kettlebell"]],
+  ["Kettlebell Curl", "Kettlebell", "Arms", "w", ["eq-kettlebell"]],
+  ["Kettlebell Reverse Lunge (Racked)", "Kettlebell", "Legs", "w", ["eq-kettlebell"]],
+  ["Kettlebell Hip Thrust", "Kettlebell", "Legs", "w", ["eq-kettlebell", "eq-bench"]],
+  ["Kettlebell Russian Twist", "Kettlebell", "Core", "w", ["eq-kettlebell", "eq-mat"]],
+  ["Kettlebell Figure Eight", "Kettlebell", "Legs", "w", ["eq-kettlebell"]],
+  ["Single-Arm Cable Row", "Cable", "Back", "w", ["eq-cable", "eq-dhandle"]],
+  ["Close-Grip Seated Row (V-Handle)", "Cable", "Back", "w", ["eq-cable", "eq-vhandle"]],
+  ["Seated Row (Low Row Station)", "Cable", "Back", "w", ["eq-lowrow"]],
+  ["Straight-Arm Pulldown (Rope)", "Cable", "Back", "w", ["eq-cable", "eq-rope"]],
+  ["Single-Arm Lat Pulldown (Cable)", "Cable", "Back", "w", ["eq-cable", "eq-dhandle"]],
+  ["Reverse-Grip Lat Pulldown (Cable)", "Cable", "Back", "w", ["eq-cable"]],
+  ["Lat Pulldown (Dedicated Station)", "Cable", "Back", "w", ["eq-latpulldown"]],
+  ["Cable Pull-Through", "Cable", "Legs", "w", ["eq-cable", "eq-rope"]],
+  ["Cable Hip Abduction", "Cable", "Legs", "w", ["eq-cable", "eq-anklecuff"]],
+  ["Cable Hip Adduction", "Cable", "Legs", "w", ["eq-cable", "eq-anklecuff"]],
+  ["Cable Leg Curl (Standing)", "Cable", "Legs", "w", ["eq-cable", "eq-anklecuff"]],
+  ["Cable Squat", "Cable", "Legs", "w", ["eq-cable"]],
+  ["Low-to-High Cable Fly", "Cable", "Chest", "w", ["eq-cable"]],
+  ["High-to-Low Cable Fly", "Cable", "Chest", "w", ["eq-cable"]],
+  ["Single-Arm Cable Press", "Cable", "Chest", "w", ["eq-cable", "eq-dhandle"]],
+  ["Cable Chest Press (Standing)", "Cable", "Chest", "w", ["eq-cable"]],
+  ["Cable Rear-Delt Fly", "Cable", "Shoulders", "w", ["eq-cable", "eq-dhandle"]],
+  ["Cable Front Raise (Rope)", "Cable", "Shoulders", "w", ["eq-cable", "eq-rope"]],
+  ["Cable Upright Row (Straight Bar)", "Cable", "Shoulders", "w", ["eq-cable", "eq-straightbar"]],
+  ["Single-Arm Cable Shoulder Press", "Cable", "Shoulders", "w", ["eq-cable", "eq-dhandle"]],
+  ["Cable External Rotation", "Cable", "Shoulders", "w", ["eq-cable"]],
+  ["Cable Internal Rotation", "Cable", "Shoulders", "w", ["eq-cable"]],
+  ["Triceps Pushdown (Straight Bar)", "Cable", "Arms", "w", ["eq-cable", "eq-straightbar"]],
+  ["Triceps Pushdown (V-Handle)", "Cable", "Arms", "w", ["eq-cable", "eq-vhandle"]],
+  ["Triceps Pushdown (Single Arm)", "Cable", "Arms", "w", ["eq-cable", "eq-dhandle"]],
+  ["Reverse-Grip Triceps Pushdown (Cable)", "Cable", "Arms", "w", ["eq-cable", "eq-straightbar"]],
+  ["Triceps Pushdown (Long Rope)", "Cable", "Arms", "w", ["eq-cable", "eq-ropelong"]],
+  ["Triceps Rope Pushdown (Overhead, Cable)", "Cable", "Arms", "w", ["eq-cable", "eq-rope"]],
+  ["Triceps Kickback (Cable)", "Cable", "Arms", "w", ["eq-cable", "eq-dhandle"]],
+  ["Cable Curl (Straight Bar)", "Cable", "Arms", "w", ["eq-cable", "eq-straightbar"]],
+  ["Single-Arm Cable Curl", "Cable", "Arms", "w", ["eq-cable", "eq-dhandle"]],
+  ["Overhead Cable Curl", "Cable", "Arms", "w", ["eq-cable", "eq-dhandle"]],
+  ["Cable Preacher Curl", "Cable", "Arms", "w", ["eq-cable", "eq-preacher"]],
+  ["Cable Shrug", "Cable", "Back", "w", ["eq-cable", "eq-straightbar"]],
+  ["Cable Row (Wide Grip)", "Cable", "Back", "w", ["eq-cable", "eq-straightbar"]],
+  ["Cable Row (High, Rope)", "Cable", "Back", "w", ["eq-cable", "eq-rope"]],
+  ["Leg Press (Single Leg)", "Machine", "Legs", "w", ["eq-legpress"]],
+  ["Leg Press (Wide Stance)", "Machine", "Legs", "w", ["eq-legpress"]],
+  ["Leg Press (Close Stance)", "Machine", "Legs", "w", ["eq-legpress"]],
+  ["Leg Press Calf Raise", "Machine", "Legs", "w", ["eq-legpress"]],
+  ["Standing Calf Raise (Machine)", "Machine", "Legs", "w", ["eq-calf-standing"]],
+  ["Single-Leg Curl (Machine)", "Machine", "Legs", "w", ["eq-legcurl"]],
+  ["Single-Leg Extension (Machine)", "Machine", "Legs", "w", ["eq-legext"]],
+  ["Glute Press (Machine)", "Machine", "Legs", "w", ["eq-machine"]],
+  ["Chest-Supported Row (Machine)", "Machine", "Back", "w", ["eq-machine"]],
+  ["High Row (Machine)", "Machine", "Back", "w", ["eq-machine"]],
+  ["Lat Pulldown (Machine)", "Machine", "Back", "w", ["eq-machine"]],
+  ["Pullover (Machine)", "Machine", "Back", "w", ["eq-machine"]],
+  ["Lateral Raise (Machine)", "Machine", "Shoulders", "w", ["eq-machine"]],
+  ["Biceps Curl (Machine)", "Machine", "Arms", "w", ["eq-machine"]],
+  ["Triceps Extension (Machine)", "Machine", "Arms", "w", ["eq-machine"]],
+  ["Seated Dip (Machine)", "Machine", "Arms", "w", ["eq-machine"]],
+  ["Assisted Chin Up (Machine)", "Machine", "Back", "w", ["eq-assist"]],
+  ["Assisted Dip (Machine)", "Machine", "Arms", "w", ["eq-assist"]],
+  ["Back Extension (Machine)", "Machine", "Back", "w", ["eq-machine"]],
+  ["Reverse Hyper", "Machine", "Back", "w", ["eq-reverse-hyper"]],
+  ["Reverse Hyper (Hips, Slow Tempo)", "Machine", "Legs", "w", ["eq-reverse-hyper"]],
+  ["Single-Leg Reverse Hyper", "Machine", "Legs", "w", ["eq-reverse-hyper"]],
+  ["GHD Back Extension", "Machine", "Back", "w", ["eq-ghd"]],
+  ["GHD Hip Extension", "Machine", "Legs", "w", ["eq-ghd"]],
+  ["Nordic Hamstring Curl", "Machine", "Legs", "w", ["eq-ghd"]],
+  ["Leg Developer Curl (Attachment)", "Machine", "Legs", "w", ["eq-ghd"]],
+  ["Leg Developer Extension (Attachment)", "Machine", "Legs", "w", ["eq-ghd"]],
+  ["Hack Squat (Narrow Stance)", "Machine", "Legs", "w", ["eq-hacksquat"]],
+  ["T-Bar Row (Chest Supported)", "Machine", "Back", "w", ["eq-tbar"]],
+  ["Smith Squat", "Smith", "Legs", "w", ["eq-smith"]],
+  ["Smith Front Squat", "Smith", "Legs", "w", ["eq-smith"]],
+  ["Smith Split Squat", "Smith", "Legs", "w", ["eq-smith"]],
+  ["Smith Reverse Lunge", "Smith", "Legs", "w", ["eq-smith"]],
+  ["Smith Romanian Deadlift", "Smith", "Legs", "w", ["eq-smith"]],
+  ["Smith Deadlift", "Smith", "Legs", "w", ["eq-smith"]],
+  ["Smith Hip Thrust", "Smith", "Legs", "w", ["eq-smith", "eq-bench"]],
+  ["Smith Hip Thrust (Floor)", "Smith", "Legs", "w", ["eq-smith", "eq-mat"]],
+  ["Smith Leg Press (Floor, Vertical)", "Smith", "Legs", "w", ["eq-smith", "eq-mat"]],
+  ["Smith Single-Leg Press (Floor, Vertical)", "Smith", "Legs", "w", ["eq-smith", "eq-mat"]],
+  ["Smith Calf Raise", "Smith", "Legs", "w", ["eq-smith"]],
+  ["Smith Sumo Squat", "Smith", "Legs", "w", ["eq-smith"]],
+  ["Smith Hack Squat", "Smith", "Legs", "w", ["eq-smith"]],
+  ["Smith Decline Press", "Smith", "Chest", "w", ["eq-smith", "eq-bench"]],
+  ["Smith Close-Grip Bench Press", "Smith", "Arms", "w", ["eq-smith", "eq-bench"]],
+  ["Smith Pause Bench Press", "Smith", "Chest", "w", ["eq-smith", "eq-bench"]],
+  ["Smith Bent-Over Row", "Smith", "Back", "w", ["eq-smith"]],
+  ["Smith Underhand Row", "Smith", "Back", "w", ["eq-smith"]],
+  ["Smith Shrug", "Smith", "Back", "w", ["eq-smith"]],
+  ["Smith Upright Row", "Smith", "Shoulders", "w", ["eq-smith"]],
+  ["Smith Seated Shoulder Press", "Smith", "Shoulders", "w", ["eq-smith", "eq-bench"]],
+  ["Smith Inverted Row", "Smith", "Back", "w", ["eq-smith"]],
+  ["Smith Incline Push Up", "Smith", "Chest", "w", ["eq-smith"]],
+  ["Smith Skullcrusher", "Smith", "Arms", "w", ["eq-smith", "eq-bench"]],
+  ["Smith Good Morning", "Smith", "Back", "w", ["eq-smith"]],
+  ["Band Face Pull", "Bands", "Shoulders", "w", ["eq-band", "eq-dooranchor"]],
+  ["Band Seated Row", "Bands", "Back", "w", ["eq-band"]],
+  ["Band Lat Pulldown (Kneeling)", "Bands", "Back", "w", ["eq-band", "eq-dooranchor"]],
+  ["Band Straight-Arm Pulldown", "Bands", "Back", "w", ["eq-band", "eq-dooranchor"]],
+  ["Band Chest Press (Standing)", "Bands", "Chest", "w", ["eq-band", "eq-dooranchor"]],
+  ["Band Chest Fly", "Bands", "Chest", "w", ["eq-band", "eq-dooranchor"]],
+  ["Band Overhead Press", "Bands", "Shoulders", "w", ["eq-band"]],
+  ["Band Lateral Raise", "Bands", "Shoulders", "w", ["eq-band"]],
+  ["Band Front Raise", "Bands", "Shoulders", "w", ["eq-band"]],
+  ["Band Reverse Fly", "Bands", "Shoulders", "w", ["eq-band"]],
+  ["Band External Rotation", "Bands", "Shoulders", "w", ["eq-band"]],
+  ["Band Internal Rotation", "Bands", "Shoulders", "w", ["eq-band"]],
+  ["Band Upright Row", "Bands", "Shoulders", "w", ["eq-band"]],
+  ["Band Biceps Curl", "Bands", "Arms", "w", ["eq-band"]],
+  ["Band Triceps Pushdown", "Bands", "Arms", "w", ["eq-band", "eq-dooranchor"]],
+  ["Band Overhead Triceps Extension", "Bands", "Arms", "w", ["eq-band"]],
+  ["Band Squat", "Bands", "Legs", "w", ["eq-band"]],
+  ["Band Deadlift", "Bands", "Legs", "w", ["eq-band"]],
+  ["Band Good Morning", "Bands", "Back", "w", ["eq-band"]],
+  ["Band Pull-Through", "Bands", "Legs", "w", ["eq-band", "eq-dooranchor"]],
+  ["Band Hamstring Curl (Standing)", "Bands", "Legs", "w", ["eq-band", "eq-dooranchor"]],
+  ["Banded Glute Bridge", "Bands", "Legs", "w", ["eq-glutband", "eq-mat"]],
+  ["Banded Hip Thrust", "Bands", "Legs", "w", ["eq-glutband", "eq-bench"]],
+  ["Banded Lateral Walk", "Bands", "Legs", "w", ["eq-glutband"]],
+  ["Banded Monster Walk", "Bands", "Legs", "w", ["eq-glutband"]],
+  ["Banded Clamshell", "Bands", "Legs", "w", ["eq-glutband", "eq-mat"]],
+  ["Banded Fire Hydrant", "Bands", "Legs", "w", ["eq-glutband", "eq-mat"]],
+  ["Banded Squat", "Bands", "Legs", "w", ["eq-glutband"]],
+  ["Banded Donkey Kick", "Bands", "Legs", "w", ["eq-glutband", "eq-mat"]],
+  ["Banded Seated Hip Abduction", "Bands", "Legs", "w", ["eq-glutband"]],
+  ["Band Assisted Pull Up", "Bands", "Back", "w", ["eq-band", "eq-pullup"]],
+  ["Band Resisted Push Up", "Bands", "Chest", "w", ["eq-band"]],
+  ["Banded Bench Press", "Bands", "Chest", "w", ["eq-barbell", "eq-bench", "eq-band"]],
+  ["Banded Deadlift (Barbell)", "Bands", "Legs", "w", ["eq-barbell", "eq-band"]],
+  ["Band Shrug", "Bands", "Back", "w", ["eq-band"]],
+  ["Band Pull-Apart (Overhead)", "Bands", "Shoulders", "w", ["eq-band"]],
+  ["Incline Push Up", "Bodyweight", "Chest", "w", ["eq-bench"]],
+  ["Decline Push Up", "Bodyweight", "Chest", "w", ["eq-bench"]],
+  ["Diamond Push Up", "Bodyweight", "Arms", "w", []],
+  ["Wide Push Up", "Bodyweight", "Chest", "w", []],
+  ["Pike Push Up", "Bodyweight", "Shoulders", "w", []],
+  ["Archer Push Up", "Bodyweight", "Chest", "w", []],
+  ["Knee Push Up", "Bodyweight", "Chest", "w", []],
+  ["Ring Push Up", "Bodyweight", "Chest", "w", ["eq-rings"]],
+  ["Ring Dip", "Bodyweight", "Arms", "w", ["eq-rings"]],
+  ["Ring Row", "Bodyweight", "Back", "w", ["eq-rings"]],
+  ["Ring Pull Up", "Bodyweight", "Back", "w", ["eq-rings"]],
+  ["Ring Face Pull", "Bodyweight", "Shoulders", "w", ["eq-rings"]],
+  ["Ring Biceps Curl", "Bodyweight", "Arms", "w", ["eq-rings"]],
+  ["Ring Triceps Extension", "Bodyweight", "Arms", "w", ["eq-rings"]],
+  ["Ring Support Hold", "Bodyweight", "Arms", "d", ["eq-rings"]],
+  ["Bench Dip", "Bodyweight", "Arms", "w", ["eq-bench"]],
+  ["Inverted Row", "Bodyweight", "Back", "w", ["eq-pullup"]],
+  ["Neutral-Grip Pull Up", "Bodyweight", "Back", "w", ["eq-pullup"]],
+  ["Wide-Grip Pull Up", "Bodyweight", "Back", "w", ["eq-pullup"]],
+  ["Scapular Pull Up", "Bodyweight", "Back", "w", ["eq-pullup"]],
+  ["Active Hang", "Bodyweight", "Back", "d", ["eq-pullup"]],
+  ["Flexed-Arm Hang", "Bodyweight", "Back", "d", ["eq-pullup"]],
+  ["Superman", "Bodyweight", "Back", "w", ["eq-mat"]],
+  ["Reverse Snow Angel", "Bodyweight", "Back", "w", ["eq-mat"]],
+  ["Suspension Face Pull", "Bodyweight", "Shoulders", "w", ["eq-trx"]],
+  ["Suspension Chest Press", "Bodyweight", "Chest", "w", ["eq-trx"]],
+  ["Suspension Chest Fly", "Bodyweight", "Chest", "w", ["eq-trx"]],
+  ["Suspension Biceps Curl", "Bodyweight", "Arms", "w", ["eq-trx"]],
+  ["Suspension Triceps Extension", "Bodyweight", "Arms", "w", ["eq-trx"]],
+  ["Suspension Squat", "Bodyweight", "Legs", "w", ["eq-trx"]],
+  ["Suspension Hamstring Curl", "Bodyweight", "Legs", "w", ["eq-trx"]],
+  ["Suspension Lunge", "Bodyweight", "Legs", "w", ["eq-trx"]],
+  ["Suspension Y Fly", "Bodyweight", "Shoulders", "w", ["eq-trx"]],
+  ["Bodyweight Squat", "Bodyweight", "Legs", "w", []],
+  ["Jump Squat", "Bodyweight", "Legs", "w", []],
+  ["Split Squat", "Bodyweight", "Legs", "w", []],
+  ["Reverse Lunge", "Bodyweight", "Legs", "w", []],
+  ["Walking Lunge", "Bodyweight", "Legs", "w", []],
+  ["Lateral Lunge", "Bodyweight", "Legs", "w", []],
+  ["Curtsy Lunge", "Bodyweight", "Legs", "w", []],
+  ["Step-Up (Bench)", "Bodyweight", "Legs", "w", ["eq-bench"]],
+  ["Pistol Squat", "Bodyweight", "Legs", "w", []],
+  ["Wall Sit", "Bodyweight", "Legs", "d", []],
+  ["Glute Bridge", "Bodyweight", "Legs", "w", ["eq-mat"]],
+  ["Single-Leg Glute Bridge", "Bodyweight", "Legs", "w", ["eq-mat"]],
+  ["Hip Thrust (Bodyweight)", "Bodyweight", "Legs", "w", ["eq-hipthrust"]],
+  ["Single-Leg Hip Thrust", "Bodyweight", "Legs", "w", ["eq-hipthrust"]],
+  ["Single-Leg Calf Raise", "Bodyweight", "Legs", "w", []],
+  ["Tibialis Raise", "Bodyweight", "Legs", "w", []],
+  ["Slider Reverse Lunge", "Bodyweight", "Legs", "w", ["eq-sliders"]],
+  ["Slider Lateral Lunge", "Bodyweight", "Legs", "w", ["eq-sliders"]],
+  ["Slider Fly", "Bodyweight", "Chest", "w", ["eq-sliders"]],
+  ["Slider Push Up", "Bodyweight", "Chest", "w", ["eq-sliders"]],
+  ["Handstand Hold (Wall)", "Bodyweight", "Shoulders", "d", []],
+  ["Wall Walk", "Bodyweight", "Shoulders", "w", []],
+  ["Hanging Decompression", "Bodyweight", "Back", "d", ["eq-pullup"]],
+  ["Dead Bug", "Core", "Core", "w", ["eq-mat"]],
+  ["Bird Dog", "Core", "Core", "w", ["eq-mat"]],
+  ["Bicycle Crunch", "Core", "Core", "w", ["eq-mat"]],
+  ["Reverse Crunch", "Core", "Core", "w", ["eq-mat"]],
+  ["Lying Leg Raise", "Core", "Core", "w", ["eq-mat"]],
+  ["Flutter Kick", "Core", "Core", "d", ["eq-mat"]],
+  ["V-Up", "Core", "Core", "w", ["eq-mat"]],
+  ["Hollow Body Hold", "Core", "Core", "d", ["eq-mat"]],
+  ["Hollow Body Rock", "Core", "Core", "w", ["eq-mat"]],
+  ["Side Plank Hip Dip", "Core", "Core", "w", ["eq-mat"]],
+  ["Plank Shoulder Tap", "Core", "Core", "w", ["eq-mat"]],
+  ["Plank Walk-Out", "Core", "Core", "w", []],
+  ["Copenhagen Plank", "Core", "Core", "d", ["eq-bench"]],
+  ["Toes to Bar", "Core", "Core", "w", ["eq-pullup"]],
+  ["Hanging Windshield Wiper", "Core", "Core", "w", ["eq-pullup"]],
+  ["Hanging Oblique Raise", "Core", "Core", "w", ["eq-pullup"]],
+  ["Leg Raise (Dip Bars)", "Core", "Core", "w", ["eq-dipbars"]],
+  ["Knee Raise (Dip Bars)", "Core", "Core", "w", ["eq-dipbars"]],
+  ["L-Sit Hold (Dip Bars)", "Core", "Core", "d", ["eq-dipbars"]],
+  ["Kneeling Ab Wheel Rollout (Knee Pad)", "Core", "Core", "w", ["eq-abwheel", "eq-kneepad"]],
+  ["Standing Ab Wheel Rollout", "Core", "Core", "w", ["eq-abwheel"]],
+  ["Weighted Sit Up (Plate)", "Core", "Core", "w", ["eq-plates", "eq-mat"]],
+  ["Decline Sit Up", "Core", "Core", "w", ["eq-bench-fid"]],
+  ["Decline Reverse Crunch", "Core", "Core", "w", ["eq-bench-fid"]],
+  ["Incline Leg Raise", "Core", "Core", "w", ["eq-bench-fid"]],
+  ["GHD Sit Up", "Core", "Core", "w", ["eq-ghd"]],
+  ["Body Saw (Sliders)", "Core", "Core", "w", ["eq-sliders"]],
+  ["Slider Mountain Climber", "Core", "Core", "w", ["eq-sliders"]],
+  ["Slider Pike", "Core", "Core", "w", ["eq-sliders"]],
+  ["Suspension Pike", "Core", "Core", "w", ["eq-trx"]],
+  ["Suspension Body Saw", "Core", "Core", "w", ["eq-trx"]],
+  ["Ring Fall-Out", "Core", "Core", "w", ["eq-rings"]],
+  ["Kneeling Crunch (Ab Cruncher)", "Core", "Core", "w", ["eq-cable", "eq-abcrunch-kneeling"]],
+  ["Kneeling Twist (Ab Cruncher)", "Core", "Core", "w", ["eq-cable", "eq-abcrunch-kneeling"]],
+  ["Kneeling Oblique Crunch (Ab Cruncher)", "Core", "Core", "w", ["eq-cable", "eq-abcrunch-kneeling"]],
+  ["Cable Crunch (Standing)", "Core", "Core", "w", ["eq-cable", "eq-rope"]],
+  ["Cable Woodchop (High to Low)", "Core", "Core", "w", ["eq-cable"]],
+  ["Cable Woodchop (Low to High)", "Core", "Core", "w", ["eq-cable"]],
+  ["Pallof Hold (Cable)", "Core", "Core", "d", ["eq-cable"]],
+  ["Pallof Press (Overhead, Cable)", "Core", "Core", "w", ["eq-cable"]],
+  ["Cable Side Bend", "Core", "Core", "w", ["eq-cable", "eq-dhandle"]],
+  ["Half-Kneeling Cable Lift", "Core", "Core", "w", ["eq-cable"]],
+  ["Landmine Twist", "Core", "Core", "w", ["eq-landmine"]],
+  ["Landmine Anti-Rotation Hold", "Core", "Core", "d", ["eq-landmine"]],
+  ["Band Pallof Press", "Core", "Core", "w", ["eq-band", "eq-dooranchor"]],
+  ["Band Woodchop", "Core", "Core", "w", ["eq-band", "eq-dooranchor"]],
+  ["Band Anti-Rotation Hold", "Core", "Core", "d", ["eq-band", "eq-dooranchor"]],
+  ["Machine Crunch", "Core", "Core", "w", ["eq-machine"]],
+  ["Rotary Torso (Machine)", "Core", "Core", "w", ["eq-machine"]],
+  ["Medicine Ball Rotational Throw", "Core", "Core", "w", ["eq-medball"]],
+  ["Sit Up (Medicine Ball)", "Core", "Core", "w", ["eq-medball", "eq-mat"]],
+  ["Plank (Forearms, Pad)", "Core", "Core", "d", ["eq-kneepad"]],
+  ["SkiErg Intervals (4×4)", "Conditioning", "Cardio", "c", ["eq-skierg"]],
+  ["SkiErg Steady (Zone 2)", "Conditioning", "Cardio", "c", ["eq-skierg"]],
+  ["SkiErg Sprint Intervals", "Conditioning", "Cardio", "c", ["eq-skierg"]],
+  ["SkiErg Time Trial", "Conditioning", "Cardio", "c", ["eq-skierg"]],
+  ["SkiErg (Single Arm)", "Conditioning", "Cardio", "d", ["eq-skierg"]],
+  ["Cross-Trainer (Intervals)", "Conditioning", "Cardio", "c", ["eq-crosstrainer"]],
+  ["Cross-Trainer (Steady)", "Conditioning", "Cardio", "c", ["eq-crosstrainer"]],
+  ["Cross-Trainer (Reverse Stride)", "Conditioning", "Cardio", "c", ["eq-crosstrainer"]],
+  ["Rowing Intervals (500 m)", "Conditioning", "Cardio", "c", ["eq-rower"]],
+  ["Rowing Steady (Zone 2)", "Conditioning", "Cardio", "c", ["eq-rower"]],
+  ["Rowing Sprint (Short)", "Conditioning", "Cardio", "c", ["eq-rower"]],
+  ["Cycling Intervals (Stationary)", "Conditioning", "Cardio", "c", ["eq-exbike"]],
+  ["Cycling Steady (Zone 2, Stationary)", "Conditioning", "Cardio", "c", ["eq-exbike"]],
+  ["Assault Bike Intervals", "Conditioning", "Cardio", "c", ["eq-airbike"]],
+  ["Assault Bike Steady", "Conditioning", "Cardio", "c", ["eq-airbike"]],
+  ["Treadmill Intervals", "Conditioning", "Cardio", "c", ["eq-treadmill"]],
+  ["Treadmill Incline Run", "Conditioning", "Cardio", "c", ["eq-treadmill"]],
+  ["Treadmill Steady (Zone 2)", "Conditioning", "Cardio", "c", ["eq-treadmill"]],
+  ["Stair Climber (Steady)", "Conditioning", "Cardio", "c", ["eq-stair"]],
+  ["Outdoor Cycling", "Conditioning", "Cardio", "c", []],
+  ["Hill Walk", "Conditioning", "Cardio", "c", []],
+  ["Trail Run", "Conditioning", "Cardio", "c", []],
+  ["Hiking", "Conditioning", "Cardio", "c", []],
+  ["Rucking", "Conditioning", "Cardio", "c", []],
+  ["Swimming", "Conditioning", "Cardio", "c", []],
+  ["Skipping (Single Unders)", "Conditioning", "Cardio", "d", ["eq-skiprope"]],
+  ["Skipping (Double Unders)", "Conditioning", "Cardio", "d", ["eq-skiprope"]],
+  ["Skipping (Alternate Foot)", "Conditioning", "Cardio", "d", ["eq-skiprope"]],
+  ["Skipping (Boxer Step)", "Conditioning", "Cardio", "d", ["eq-skiprope"]],
+  ["Skipping (High Knees)", "Conditioning", "Cardio", "d", ["eq-skiprope"]],
+  ["Skipping Intervals (30/30)", "Conditioning", "Cardio", "d", ["eq-skiprope"]],
+  ["Punch Bag Rounds", "Conditioning", "Cardio", "d", ["eq-punch"]],
+  ["Punch Bag Power Rounds", "Conditioning", "Cardio", "d", ["eq-punch"]],
+  ["Punch Bag Speed Rounds", "Conditioning", "Cardio", "d", ["eq-punch"]],
+  ["Jab-Cross Drill (Bag)", "Conditioning", "Cardio", "d", ["eq-punch"]],
+  ["Hooks and Uppercuts (Bag)", "Conditioning", "Cardio", "d", ["eq-punch"]],
+  ["Slip and Counter Drill", "Conditioning", "Cardio", "d", ["eq-punch"]],
+  ["Shadow Boxing Rounds", "Conditioning", "Cardio", "d", []],
+  ["Reflex Ball Drill", "Conditioning", "Cardio", "d", ["eq-reflex"]],
+  ["Burpee", "Conditioning", "Cardio", "w", []],
+  ["Mountain Climber", "Conditioning", "Cardio", "d", []],
+  ["Jumping Jacks", "Conditioning", "Cardio", "d", []],
+  ["High Knees", "Conditioning", "Cardio", "d", []],
+  ["Bear Crawl", "Conditioning", "Cardio", "d", []],
+  ["Shuttle Run", "Conditioning", "Cardio", "c", []],
+  ["Box Jump", "Conditioning", "Legs", "w", ["eq-plyobox"]],
+  ["Depth Jump", "Conditioning", "Legs", "w", ["eq-plyobox"]],
+  ["Broad Jump", "Conditioning", "Legs", "w", []],
+  ["Lateral Bound", "Conditioning", "Legs", "w", []],
+  ["Skater Jump", "Conditioning", "Legs", "w", []],
+  ["Medicine Ball Slam", "Conditioning", "Cardio", "w", ["eq-medball"]],
+  ["Wall Ball Shot", "Conditioning", "Cardio", "w", ["eq-wallball"]],
+  ["Sandbag Clean", "Conditioning", "Legs", "w", ["eq-sandbag"]],
+  ["Sandbag Bear Hug Carry", "Conditioning", "Other", "d", ["eq-sandbag"]],
+  ["Sandbag Shoulder Carry", "Conditioning", "Other", "d", ["eq-sandbag"]],
+  ["Sandbag Squat (Bear Hug)", "Conditioning", "Legs", "w", ["eq-sandbag"]],
+  ["Sledgehammer Tyre Strike", "Conditioning", "Cardio", "d", ["eq-sledge"]],
+  ["Battle Rope Alternating Waves", "Rope flow", "Cardio", "d", ["eq-battlerope"]],
+  ["Battle Rope Double Waves", "Rope flow", "Cardio", "d", ["eq-battlerope"]],
+  ["Battle Rope Slams", "Rope flow", "Cardio", "d", ["eq-battlerope"]],
+  ["Battle Rope Side-to-Side Waves", "Rope flow", "Cardio", "d", ["eq-battlerope"]],
+  ["Battle Rope Outward Circles", "Rope flow", "Cardio", "d", ["eq-battlerope"]],
+  ["Battle Rope Inward Circles", "Rope flow", "Cardio", "d", ["eq-battlerope"]],
+  ["Battle Rope Jumping Jacks", "Rope flow", "Cardio", "d", ["eq-battlerope"]],
+  ["Battle Rope Squat Slams", "Rope flow", "Cardio", "d", ["eq-battlerope"]],
+  ["Battle Rope Clap Waves", "Rope flow", "Cardio", "d", ["eq-battlerope"]],
+  ["Battle Rope Seated Waves", "Rope flow", "Cardio", "d", ["eq-battlerope"]],
+  ["Rope Flow (Figure Eight)", "Rope flow", "Shoulders", "d", ["eq-battlerope"]],
+  ["Rope Flow (Side Swing)", "Rope flow", "Shoulders", "d", ["eq-battlerope"]],
+  ["Rope Flow (Overhead Circle)", "Rope flow", "Shoulders", "d", ["eq-battlerope"]],
+  ["Rope Flow (Cross-Body Weave)", "Rope flow", "Shoulders", "d", ["eq-battlerope"]],
+  ["Rope Flow (Wrap and Release)", "Rope flow", "Shoulders", "d", ["eq-battlerope"]],
+  ["Rope Flow (Forward and Back Swing)", "Rope flow", "Shoulders", "d", ["eq-battlerope"]],
+  ["Rope Flow (Footwork Drill)", "Rope flow", "Cardio", "d", ["eq-battlerope"]],
+  ["Cat-Cow", "Mobility", "Back", "w", ["eq-mat"]],
+  ["Child's Pose", "Mobility", "Back", "d", ["eq-mat"]],
+  ["Thread the Needle", "Mobility", "Back", "d", ["eq-mat"]],
+  ["Thoracic Rotation (Quadruped)", "Mobility", "Back", "w", ["eq-mat"]],
+  ["Supine Spinal Twist", "Mobility", "Back", "d", ["eq-mat"]],
+  ["Knees to Chest", "Mobility", "Back", "d", ["eq-mat"]],
+  ["Happy Baby", "Mobility", "Legs", "d", ["eq-mat"]],
+  ["Cobra Stretch", "Mobility", "Back", "d", ["eq-mat"]],
+  ["Downward Dog", "Mobility", "Other", "d", ["eq-mat"]],
+  ["Inchworm", "Mobility", "Other", "w", []],
+  ["World's Greatest Stretch", "Mobility", "Legs", "w", ["eq-mat"]],
+  ["Hip 90/90 Switch", "Mobility", "Legs", "w", ["eq-mat"]],
+  ["Pigeon Pose", "Mobility", "Legs", "d", ["eq-mat"]],
+  ["Couch Stretch", "Mobility", "Legs", "d", ["eq-mat"]],
+  ["Half-Kneeling Hip Flexor Stretch", "Mobility", "Legs", "d", ["eq-kneepad"]],
+  ["Deep Squat Hold", "Mobility", "Legs", "d", []],
+  ["Cossack Squat", "Mobility", "Legs", "w", []],
+  ["Hamstring Stretch (Strap)", "Mobility", "Legs", "d", ["eq-strap"]],
+  ["Calf Stretch (Wall)", "Mobility", "Legs", "d", []],
+  ["Ankle Dorsiflexion Rock", "Mobility", "Legs", "w", []],
+  ["Frog Stretch", "Mobility", "Legs", "d", ["eq-mat"]],
+  ["Butterfly Stretch", "Mobility", "Legs", "d", ["eq-mat"]],
+  ["Adductor Rock-Back", "Mobility", "Legs", "w", ["eq-mat"]],
+  ["Standing Quad Stretch", "Mobility", "Legs", "d", []],
+  ["Figure-Four Stretch", "Mobility", "Legs", "d", ["eq-mat"]],
+  ["Lizard Pose", "Mobility", "Legs", "d", ["eq-mat"]],
+  ["Shoulder Pass-Through (Band)", "Mobility", "Shoulders", "w", ["eq-band"]],
+  ["Shoulder Pass-Through (Strap)", "Mobility", "Shoulders", "w", ["eq-strap"]],
+  ["Wall Angel", "Mobility", "Shoulders", "w", []],
+  ["Sleeper Stretch", "Mobility", "Shoulders", "d", ["eq-mat"]],
+  ["Doorway Pec Stretch", "Mobility", "Chest", "d", []],
+  ["Cross-Body Shoulder Stretch", "Mobility", "Shoulders", "d", []],
+  ["Wrist Flexor and Extensor Stretch", "Mobility", "Arms", "d", []],
+  ["Wrist Circles", "Mobility", "Arms", "w", []],
+  ["Neck Side Tilt", "Mobility", "Other", "d", []],
+  ["Neck Rotation", "Mobility", "Other", "w", []],
+  ["Hip Circles (Standing)", "Mobility", "Legs", "w", []],
+  ["Block Squat Hold (Yoga Block)", "Mobility", "Legs", "d", ["eq-yogablock"]],
+  ["Supported Bridge (Yoga Block)", "Mobility", "Back", "d", ["eq-yogablock", "eq-mat"]],
+  ["Thoracic Extension (Foam Roller)", "Mobility", "Back", "d", ["eq-foamroller"]],
+  ["Foam Roll (Upper Back)", "Mobility", "Back", "d", ["eq-foamroller"]],
+  ["Foam Roll (Lats)", "Mobility", "Back", "d", ["eq-foamroller"]],
+  ["Foam Roll (Quads)", "Mobility", "Legs", "d", ["eq-foamroller"]],
+  ["Foam Roll (Hamstrings)", "Mobility", "Legs", "d", ["eq-foamroller"]],
+  ["Foam Roll (Glutes)", "Mobility", "Legs", "d", ["eq-foamroller"]],
+  ["Foam Roll (Calves)", "Mobility", "Legs", "d", ["eq-foamroller"]],
+  ["Massage Ball (Glutes)", "Mobility", "Legs", "d", ["eq-massageballs"]],
+  ["Massage Ball (Upper Back)", "Mobility", "Back", "d", ["eq-massageballs"]],
+  ["Massage Ball (Chest)", "Mobility", "Chest", "d", ["eq-massageballs"]],
+  ["Massage Ball (Feet)", "Mobility", "Legs", "d", ["eq-massageballs"]],
+  ["Massage Stick (Quads)", "Mobility", "Legs", "d", ["eq-massagestick"]],
+  ["Massage Stick (Calves)", "Mobility", "Legs", "d", ["eq-massagestick"]],
+  ["Massage Stick (Hamstrings)", "Mobility", "Legs", "d", ["eq-massagestick"]],
+  ["Massage Gun (Upper Back)", "Mobility", "Back", "d", ["eq-massagegun"]],
+  ["Massage Gun (Glutes)", "Mobility", "Legs", "d", ["eq-massagegun"]],
+];
+const EX_CATS = ["Barbell", "Dumbbell", "Kettlebell", "Cable", "Machine", "Smith", "Bands", "Bodyweight", "Conditioning", "Core", "Mobility", "Rope flow"];
+const EX_SEED_ID = /^(x|p)-/;   // library ids; anything else (c-…) is your own
+const EX_MACHINE_IDS = ["eq-legpress", "eq-hacksquat", "eq-legext", "eq-legcurl", "eq-abductor", "eq-adductor", "eq-pecdeck", "eq-chestpress", "eq-shoulderpress", "eq-assist", "eq-machine", "eq-tbar", "eq-calf-seated", "eq-calf-standing", "eq-reverse-hyper", "eq-ghd"];
+/* Category for an exercise that has none stored (older library rows, starter routine moves). */
+function exAutoCat(e) {
+  const n = (e.needs || []), has = (...ids) => ids.some((i) => n.includes(i)), nm = String(e.name || "").toLowerCase();
+  if (/chin tuck|neck isometric|wall slide|thoracic extension/.test(nm)) return "Mobility";
+  if (e.part === "Cardio") return "Conditioning";
+  if (e.part === "Core") return "Core";
+  if (has("eq-smith")) return "Smith";
+  if (has("eq-band", "eq-glutband")) return "Bands";
+  if (has("eq-kettlebell")) return "Kettlebell";
+  if (has("eq-cable", "eq-rope", "eq-ropelong", "eq-latpulldown", "eq-lowrow", "eq-latbar", "eq-straightbar", "eq-dhandle", "eq-vhandle")) return "Cable";
+  if (has("eq-dumbbells", "eq-adj-db")) return "Dumbbell";
+  if (has("eq-barbell", "eq-ezbar", "eq-trapbar", "eq-landmine", "eq-ssb", "eq-swiss", "eq-camber", "eq-techbar")) return "Barbell";
+  if (has.apply(null, EX_MACHINE_IDS)) return "Machine";
+  return "Bodyweight";
+}
 /* body measurements: [key, label, unit] */
 const BM = [["weight", "Body weight", "kg"], ["bodyfat", "Body fat", "%"], ["neck", "Neck", "cm"], ["chest", "Chest", "cm"], ["waist", "Waist", "cm"], ["hips", "Hips", "cm"], ["arm", "Arm (biceps)", "cm"], ["thigh", "Thigh", "cm"], ["calf", "Calf", "cm"]];
 
@@ -101,27 +616,35 @@ const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&":
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 
 function seedExercises() {
-  const out = [];
+  const out = [], seen = new Set();
   Object.keys(SEED).forEach((p) => SEED[p].forEach((raw) => { const [name, type] = raw.split(":"); out.push({ id: "x-" + slug(name), name, part: p, type: type || "weight", custom: false }); }));
-  out.forEach((e) => { e.needs = autoNeeds(e); });
+  out.forEach((e) => { e.needs = autoNeeds(e); e.cat = exAutoCat(e); seen.add(e.id); });
+  const TY = { w: "weight", d: "duration", c: "cardio" };
+  EXLIB.forEach(([name, cat, part, ty, needs]) => {
+    const id = "x-" + slug(name); if (seen.has(id)) return; seen.add(id);
+    out.push({ id, name, part, type: TY[ty] || "weight", custom: false, cat, needs: needs.slice() });
+  });
   return out;
 }
+const EXLIB_CAT = {}; // id -> category for the shipped library
+EXLIB.forEach(([name, cat]) => { EXLIB_CAT["x-" + slug(name)] = cat; });
 function defaults() {
   const o = { app: "MOT Arete", format: "jkm-gymlog", schema: 1, units: { weight: "kg", distance: "km", length: "cm" },
     settings: { rest: 150, sound: true, vibrate: true, theme: "dark", awake: true, rpe: false, blockStart: "", deloadEvery: 6, lastBackup: null, bar: 20,
       displayName: "", z2lo: 115, z2hi: 128, z2target: 210, stoic: true, setupDone: false, progLoaded: false,
-      features: defaultFeatures(), installNudgeDismissed: false, backupNudgeDismissed: false, libV: 5 },
+      features: defaultFeatures(), installNudgeDismissed: false, backupNudgeDismissed: false, libV: 6 },
     profile: defaultProfile(),
     exercises: seedExercises(), workouts: [], templates: [], body: [], bp: [], kit: seedKit(),
     stretches: seedStretches(), stretchRoutines: seedStretchRoutines(), stretchLog: [], breathLog: [],
     sits: seedSits(), meditateLog: [], sleepLog: [],
-    my: { workouts: {}, equipment: {}, stretching: defaultMyStretching(), sits: defaultMySits(), stock: {} }, nutrition: defaultNutrition(), medication: [], active: null, rest: null };
+    my: { workouts: {}, equipment: {}, stretching: defaultMyStretching(), sits: defaultMySits(), stock: {}, exercises: {} }, nutrition: defaultNutrition(), medication: [], active: null, rest: null };
   progExercisesInto(o);
   return o;
 }
 /* Make any loaded/imported object safe to use (fills gaps, adds new seed exercises). */
 function migrate(j) {
   const legacy = !(j.settings && j.settings.libV);   // a v1.1.x profile: keep everything visible
+  const oldV = (j.settings && j.settings.libV) || 0;
   const d = defaults();
   j.settings = Object.assign(d.settings, j.settings || {});
   ["workouts", "templates", "body", "exercises", "bp", "kit"].forEach((k) => { if (!Array.isArray(j[k])) j[k] = []; });
@@ -136,10 +659,13 @@ function migrate(j) {
   if (j.settings.backupNudgeDismissed == null) j.settings.backupNudgeDismissed = false;
   if (j.workouts.length || j.templates.length || (j.bp && j.bp.length) || j.settings.setupDone) j.settings.setupDone = true;
   const have = new Set(j.exercises.map((e) => e.id));
-  d.exercises.forEach((e) => { if (!have.has(e.id)) j.exercises.push(e); });
+  const haveName = new Set(j.exercises.map((e) => String(e.name || "").trim().toLowerCase()));
+  /* new library rows arrive here; an exercise of yours with the same name is kept instead of adding a twin */
+  d.exercises.forEach((e) => { if (!have.has(e.id) && !haveName.has(String(e.name).toLowerCase())) j.exercises.push(e); });
   libMigrate(j, legacy);
+  exMigrate(j, oldV);
   nutMigrate(j);
-  j.settings.libV = 5;
+  j.settings.libV = 6;
   j.units = d.units; j.app = d.app; j.format = d.format; j.schema = 1; j.rest = null;
   if (j.active === undefined) j.active = null;
   delete j.exportedAt; delete j.note;
@@ -1266,7 +1792,7 @@ function libMigrate(j, legacy) {
   const haveSit = new Set((j.sits || []).map((x) => x.id)); seedSits().forEach((x) => { if (!haveSit.has(x.id)) j.sits.push(x); });
   const haveR = new Set(j.stretchRoutines.map((x) => x.id)); seedStretchRoutines().forEach((x) => { if (!haveR.has(x.id)) j.stretchRoutines.push(x); });
   if (!j.my || typeof j.my !== "object") j.my = {};
-  ["workouts", "equipment", "stretching", "sits"].forEach((k) => { if (!j.my[k] || typeof j.my[k] !== "object") j.my[k] = {}; });
+  ["workouts", "equipment", "stretching", "sits", "exercises"].forEach((k) => { if (!j.my[k] || typeof j.my[k] !== "object") j.my[k] = {}; });
   if (!j.my.stock || typeof j.my.stock !== "object") j.my.stock = {};
   if (!Object.keys(j.my.sits).length) j.my.sits = defaultMySits();
   progExercisesInto(j);
@@ -1303,16 +1829,35 @@ function libMigrate(j, legacy) {
   }
 }
 
+/* Exercises you already use stay in My Exercises: logged, in any routine, in a workout in progress, or your own. Runs once, when a profile first loads from before the Exercise Library (libV 6). */
+function exInUse(j) {
+  const s = new Set(), add = (we) => { if (we && we.exId) s.add(we.exId); };
+  (j.workouts || []).forEach((w) => (w.exercises || []).forEach(add));
+  (j.templates || []).forEach((tp) => (tp.exercises || []).forEach(add));
+  if (j.active && j.active.exercises) j.active.exercises.forEach(add);
+  (j.exercises || []).forEach((e) => { if (e.custom || !EX_SEED_ID.test(String(e.id))) s.add(e.id); });
+  return s;
+}
+function exMigrate(j, oldV) {
+  if (!j.my || typeof j.my !== "object") j.my = {};
+  if (!j.my.exercises || typeof j.my.exercises !== "object") j.my.exercises = {};
+  (j.exercises || []).forEach((e) => { if (!e.cat && !e.custom && EX_SEED_ID.test(String(e.id))) e.cat = EXLIB_CAT[e.id] || exAutoCat(e); });
+  if (oldV < 6) exInUse(j).forEach((id) => { if (j.my.exercises[id] === undefined) j.my.exercises[id] = true; });
+}
+
 /* ---------------- My lists: switches, kit rules, filters ---------------- */
 function myOn(kind, id) {
   const m = (db.my && db.my[kind]) || {};
   if (m[id] !== undefined) return !!m[id];
   if (kind === "equipment") return id === EQ_BODY;
+  if (kind === "exercises") return !EX_SEED_ID.test(String(id));
   if (kind === "workouts") return !STARTER_RT.test(String(id));
   return !SEED_ID.test(String(id));
 }
 const onlyKit = () => feat("onlyMyKit") !== false;
-const eqAvail = (id) => id === EQ_BODY || myOn("equipment", id);
+/* A combined unit covers the single items it contains, so a Smith half cage with cables also counts as a Smith machine, a cable station, a lat pulldown, a low row, a pull-up bar and a squat rack. */
+const EQ_COVERS = { "eq-smith-cage": ["eq-smith", "eq-cable", "eq-latpulldown", "eq-lowrow", "eq-pullup", "eq-squatrack"], "eq-reverse-hyper": ["eq-ghd"] };
+const eqAvail = (id) => id === EQ_BODY || myOn("equipment", id) || Object.keys(EQ_COVERS).some((p) => EQ_COVERS[p].includes(id) && myOn("equipment", p));
 const canDo = (needs) => (needs || []).every(eqAvail);
 const eqById = (id) => (db.kit || []).find((k) => k.id === id);
 const eqName = (id) => (eqById(id) || { name: id }).name;
@@ -1476,23 +2021,49 @@ function vRoutines() {
 }
 
 /* ---------------- Exercise lists with kit filter ---------------- */
-function exList(q, part, eq, noKit) {
+const exCat = (e) => e.cat || (e.custom || !EX_SEED_ID.test(String(e.id)) ? "Custom" : exAutoCat(e));
+const myExCount = () => db.exercises.filter((e) => myOn("exercises", e.id)).length;
+function exList(q, part, eq, noKit, scope) {
   const ql = q.trim().toLowerCase(), only = onlyKit() && !noKit;
-  return db.exercises.filter((e) => (part === "All" || e.part === part) && (!ql || e.name.toLowerCase().includes(ql)) && needsEq(e.needs, eq) && (!only || canDo(e.needs))).sort((a, b) => a.name.localeCompare(b.name));
+  return db.exercises.filter((e) => (part === "All" || e.part === part) && (!ql || e.name.toLowerCase().includes(ql)) && needsEq(e.needs, eq) && (!only || canDo(e.needs)) && (scope !== "my" || myOn("exercises", e.id))).sort((a, b) => a.name.localeCompare(b.name));
 }
-function exHidden(q, part, eq) { return exList(q, part, eq, true).length - exList(q, part, eq, false).length; }
-function exRows(list, cnt, hidden) {
-  let h = !list.length ? '<div class="empty">No match. Tap “+ New” to add it.</div>' : list.map((e) => '<button class="list-item" data-act="exDetail" data-id="' + e.id + '"><span class="grow"><b>' + esc(e.name) + '</b><br><span class="muted">' + e.part + (e.custom ? " · custom" : "") + (e.type !== "weight" ? " · " + TYPES[e.type] : "") + "</span>" + ((e.needs || []).length ? '<span class="kit-row">' + kitBadges(e.needs) + "</span>" : "") + "</span>" + (cnt[e.id] ? '<span class="tag">' + cnt[e.id] + "×</span>" : "") + "</button>").join("");
+/* Exercises tab: My Exercises / Exercise Library, built like Equipment. */
+function exTabList(scope, noKit) {
+  const f = F("ex"), q = (f.q || "").trim().toLowerCase(), cat = (f.part && f.part !== "All") ? f.part : "", mu = f.mu || "", only = onlyKit() && !noKit;
+  return db.exercises.filter((e) => (scope === "lib" || myOn("exercises", e.id)) && (!cat || exCat(e) === cat) && (!mu || e.part === mu) &&
+    (!q || e.name.toLowerCase().includes(q) || exCat(e).toLowerCase().includes(q) || String(e.part).toLowerCase().includes(q)) && needsEq(e.needs, f.eq) && (!only || canDo(e.needs)))
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+function exTabRows(scope) {
+  const list = exTabList(scope), hidden = exTabList(scope, true).length - list.length, cnt = useCounts();
+  let h;
+  if (!list.length) {
+    h = '<div class="empty">' + (scope === "my" ? (myExCount() ? "No match in My Exercises." : "Nothing here yet. Open the Exercise Library and switch on the exercises you do.") : (hidden > 0 ? "Nothing here with the kit you have switched on." : "No match. Tap “+ Add” to add your own.")) + "</div>";
+  } else {
+    h = list.map((e) => {
+      const on = myOn("exercises", e.id), ready = (e.needs || []).length && canDo(e.needs), n = cnt[e.id];
+      return '<div class="list-item lrow"><button class="eq-open" data-act="exDetail" data-id="' + e.id + '"><span class="grow"><b>' + esc(e.name) + '</b><br><span class="muted">' + esc(exCat(e)) + (exCat(e) === e.part ? "" : " · " + e.part) + (e.type !== "weight" ? " · " + TYPES[e.type] : "") + (ready ? " · kit ready" : "") + "</span>" +
+        ((e.needs || []).length ? '<span class="kit-row">' + kitBadges(e.needs) + "</span>" : "") + "</span>" + (n ? '<span class="tag">' + n + "×</span>" : "") + "</button>" +
+        '<button class="swbtn" data-act="myToggle" data-k="exercises" data-id="' + e.id + '" aria-label="Show ' + esc(e.name) + ' in My Exercises" aria-pressed="' + on + '">' + sw(on) + "</button></div>";
+    }).join("");
+  }
   if (hidden > 0) h += '<div class="muted" style="padding:10px 12px">' + hidden + " more need kit that is not switched on in My Equipment.</div>";
   return h;
 }
 function vExercises() {
-  const f = ui; // exQ / exPart kept in ui; equipment in F("ex")
-  let h = '<div class="row" style="margin-bottom:8px"><input class="f grow" type="search" data-in="exQ" placeholder="Search exercises" value="' + esc(ui.exQ) + '"><button class="btn" data-act="newExOpen">+ New</button></div>' +
-    '<div class="chips" style="margin-bottom:8px">' + ["All"].concat(PARTS).map((p) => '<button class="chip' + (ui.exPart === p ? " on" : "") + '" data-act="exPart" data-v="' + p + '">' + p + "</button>").join("") + "</div>" +
-    '<div class="row" style="margin-bottom:10px">' + eqSelect("ex", F("ex").eq) + onlyChip() + "</div>";
+  const seg = ui.exSeg || "my", f = F("ex");
+  let h = segBar("exSeg", [["my", "My Exercises"], ["lib", "Exercise Library"]], seg);
+  h += '<div class="row" style="margin-bottom:8px"><input class="f grow" type="search" data-in="fq" data-s="ex" placeholder="Search exercises" value="' + esc(f.q) + '"><button class="btn" data-act="newExOpen">+ Add</button></div>';
+  h += '<div class="chips" style="margin-bottom:8px">' + ["All"].concat(EX_CATS, ["Custom"]).map((p) => '<button class="chip' + ((f.part || "All") === p ? " on" : "") + '" data-act="fPart" data-s="ex" data-v="' + p + '">' + p + "</button>").join("") + "</div>";
+  h += '<div class="row" style="margin-bottom:10px"><select class="f fsel" data-in="fMu" aria-label="Muscle group filter"><option value="">Any muscle</option>' + PARTS.map((p) => '<option value="' + p + '"' + (f.mu === p ? " selected" : "") + ">" + p + "</option>").join("") + "</select>" + eqSelect("ex", f.eq) + "</div>";
+  h += '<div class="row" style="margin-bottom:10px">' + onlyChip() + "</div>";
   if (ui.newEx) h += newExForm(ui.newEx, "tab");
-  return h + '<div class="card" style="padding:0" id="exListBox">' + exRows(exList(ui.exQ, ui.exPart, F("ex").eq), useCounts(), exHidden(ui.exQ, ui.exPart, F("ex").eq)) + "</div>";
+  h += '<div class="card" style="padding:0" id="fl-ex">' + exTabRows(seg) + "</div>";
+  const on = myExCount(), all = db.exercises.length;
+  h += '<div class="muted" style="margin:8px 4px">' + (seg === "my"
+    ? "My Exercises is what you do. The Exercise Library holds every exercise; “Only what I can do” hides any that need kit not switched on in My Equipment. Logged and routine exercises stay here."
+    : "The Library lists every exercise (" + all + " in this version, " + on + " in My Exercises) by category, muscle group and the kit it needs. Switch one on to put it in My Exercises. New exercises arrive with each update; yours are never removed. Add your own with + Add.") + "</div>";
+  return h;
 }
 function exNeedsEditor(ex) {
   return '<div class="card"><div class="h3">Kit needed</div><div class="muted" style="margin-bottom:6px">Tap to mark what this exercise needs. Nothing selected means bodyweight.</div><div class="chips">' +
@@ -1905,8 +2476,11 @@ const A4 = {
     if (k === "equipment" && id === EQ_BODY) return;
     const on = !myOn(k, id);
     if (k === "workouts" && on && !db.templates.some((t) => t.id === id)) materialiseStarter(id);
-    update((d) => { d.my = d.my || {}; d.my[k] = d.my[k] || {}; d.my[k][id] = on; });
-    if (ui.sheet === "stdetail") renderSheet(); else keepScroll(render);
+    update((d) => {
+      d.my = d.my || {}; d.my[k] = d.my[k] || {}; d.my[k][id] = on;
+      if (k === "workouts" && on) { const tp = d.templates.find((x) => x.id === id); d.my.exercises = d.my.exercises || {}; if (tp) (tp.exercises || []).forEach((we) => { if (we.exId && d.my.exercises[we.exId] === undefined) d.my.exercises[we.exId] = true; }); }
+    });
+    if (ui.sheet === "stdetail" || ui.sheet === "exDetail") renderSheet(); else keepScroll(render);
   },
   openMy: (el) => {
     const v = el.dataset.v; ui.setPage = null; ui.arm = null;
@@ -1926,7 +2500,8 @@ const A4 = {
         if (b.range && typeof b.range === "object") b.range.on = false;
         if (Array.isArray(b.custom)) b.custom.forEach((c) => { if (c) c.on = true; });
       });
-      d.my = { workouts: {}, equipment: {}, stretching: defaultMyStretching(), sits: defaultMySits(), stock };
+      d.my = { workouts: {}, equipment: {}, stretching: defaultMyStretching(), sits: defaultMySits(), stock, exercises: {} };
+      exInUse(d).forEach((id) => { d.my.exercises[id] = true; });   // logged, routine and your own exercises stay
       /* things you made or imported yourself stay switched on; only the starter items go back to defaults */
       d.templates.forEach((t) => { if (!/^prog-/.test(t.id)) d.my.workouts[t.id] = true; });
       d.kit.forEach((k) => { if (!/^eq-/.test(k.id)) d.my.equipment[k.id] = true; });
@@ -2003,6 +2578,7 @@ const IN4 = {
   fq: (el) => {
     const s = el.dataset.s, box = document.getElementById("fl-" + s); F(s).q = el.value;
     if (s === "eq") { if (box) box.innerHTML = eqRows(ui.eqSeg || "my"); return; }
+    if (s === "ex") { if (box) box.innerHTML = exTabRows(ui.exSeg || "my"); return; }
     if (s === "md") { if (box) box.innerHTML = sitRows("lib"); return; }
     const fn = { wm: myRoutineList, wl: libRoutineList, sm: stMyList, sl: stLibList }[s]; if (box && fn) box.innerHTML = fn();
   },
@@ -2016,6 +2592,7 @@ const IN4 = {
 
 function stopBreatheQuiet() { if (ui.br && ui.br.running) brFinish(false); }
 function stopQuietTimers() { stopBreatheQuiet(); stopMeditateQuiet(); }
+IN4.fMu = (el) => { F("ex").mu = el.value; render(); };
 IN4.pickEq = (el) => { if (ui.pick) { ui.pick.eq = el.value; renderSheet(); } };
 
 /* ---------------- UI state (not saved) ---------------- */
@@ -2026,7 +2603,7 @@ const ui = {
   pick: null,         // picker state {q, part, sel[], target: "active"|"builder", mk}
   rb: null,           // routine being built {id, name, folder, notes, exercises[]}
   exId: null, metric: "",
-  exQ: "", exPart: "All", newEx: null,
+  exSeg: "my", newEx: null,
   histSeg: "workouts", openW: null, summary: null,
   bodyIn: { date: isoDay(Date.now()) }, bodyMetric: "weight",
   arm: null,          // key of a button waiting for its second "are you sure" tap
@@ -2295,7 +2872,7 @@ function restore(text, mode) {
     d.stretchLog = mergeIn(d.stretchLog || [], j.stretchLog); d.breathLog = mergeIn(d.breathLog || [], j.breathLog);
     d.sits = mergeIn(d.sits || [], j.sits); d.meditateLog = mergeIn(d.meditateLog || [], j.meditateLog); d.sleepLog = mergeIn(d.sleepLog || [], j.sleepLog);
     d.my = d.my || { workouts: {}, equipment: {}, stretching: {}, sits: {} };
-    ["workouts", "equipment", "stretching", "sits"].forEach((k) => { d.my[k] = Object.assign(d.my[k] || {}, (j.my || {})[k] || {}); });
+    ["workouts", "equipment", "stretching", "sits", "exercises"].forEach((k) => { d.my[k] = Object.assign(d.my[k] || {}, (j.my || {})[k] || {}); });
     if (j.my && j.my.stock && typeof j.my.stock === "object") {
       d.my.stock = d.my.stock || {};
       Object.keys(j.my.stock).forEach((pid) => {
@@ -2307,7 +2884,12 @@ function restore(text, mode) {
     }
     nutMerge(d, j);
     tagExercises(d); (d.kit || []).forEach((k) => { if (k.custom === undefined) k.custom = !SEED_ID.test(k.id); });
+    /* what the imported file uses lands in My Exercises (a switch you already set, on or off, is left alone) */
+    d.my.exercises = d.my.exercises || {};
+    d.exercises.forEach((e) => { if (!e.cat && !e.custom && EX_SEED_ID.test(String(e.id))) e.cat = EXLIB_CAT[e.id] || exAutoCat(e); });
+    exInUse(d).forEach((id) => { if (d.my.exercises[id] === undefined) d.my.exercises[id] = true; });
     if (j.settings) Object.assign(d.settings, j.settings);
+    d.settings.libV = Math.max(d.settings.libV || 0, 6);
     d.settings.setupDone = true;
     if (j.units) d.units = Object.assign(d.units || {}, j.units);
     if (!d.active && j.active) d.active = j.active;
@@ -2445,7 +3027,7 @@ function programmeRoutines() {
 /* Starter exercises (kit-tagged). Plain object version so loading and defaults can both use it. */
 function progExercisesInto(d) {
   const have = new Set(d.exercises.map((e) => e.id));
-  PROG_EX.forEach(([name, part, type]) => { if (!have.has(pid(name))) { const e = { id: pid(name), name, part, type, custom: false, starter: true }; e.needs = autoNeeds(e); d.exercises.push(e); } });
+  PROG_EX.forEach(([name, part, type]) => { if (!have.has(pid(name))) { const e = { id: pid(name), name, part, type, custom: false, starter: true }; e.needs = autoNeeds(e); e.cat = exAutoCat(e); d.exercises.push(e); } });
 }
 function ensureProgExercises() { update((d) => { progExercisesInto(d); }); }
 function loadProgramme() {
@@ -2814,14 +3396,17 @@ function newExForm(mk, scope) {
   return '<div class="card"><div class="h3">New exercise</div><input class="f" data-in="mk" data-scope="' + scope + '" data-k="name" placeholder="Name, e.g. Incline Smith Press" value="' + esc(mk.name) + '">' +
     '<div class="chips" style="margin-top:8px">' + PARTS.map((p) => '<button class="chip' + (mk.part === p ? " on" : "") + '" data-act="mkPart" data-scope="' + scope + '" data-v="' + p + '">' + p + "</button>").join("") + "</div>" +
     '<div class="chips" style="margin-top:8px">' + Object.keys(TYPES).map((k) => '<button class="chip' + (mk.type === k ? " on" : "") + '" data-act="mkType" data-scope="' + scope + '" data-v="' + k + '">' + TYPES[k] + "</button>").join("") + "</div>" +
+    '<select class="f" style="margin-top:8px" data-in="mk" data-scope="' + scope + '" data-k="cat" aria-label="Category"><option value="">Category: Custom</option>' + EX_CATS.map((c) => '<option value="' + c + '"' + (mk.cat === c ? " selected" : "") + ">" + c + "</option>").join("") + "</select>" +
     '<div class="row" style="margin-top:8px"><button class="btn pri grow" data-act="mkSave" data-scope="' + scope + '">Create</button><button class="btn" data-act="mkCancel" data-scope="' + scope + '">Cancel</button></div></div>';
 }
 
 /* ---------- Settings tab ---------- */
 /* ---------- sheets ---------- */
+function pickScope(p) { if (!p.scope) p.scope = (p.target === "kit" || !myExCount()) ? "lib" : "my"; return p.scope; }
 function sPicker() {
-  const p = ui.pick, list = exList(p.q, p.part, p.eq, p.target === "kit");
+  const p = ui.pick, sc = pickScope(p), list = exList(p.q, p.part, p.eq, p.target === "kit", sc);
   let h = '<div class="sheet-head"><button class="btn sm" data-act="pickClose">✕</button><h2>Add exercises</h2><button class="btn sm" data-act="pickNew">+ New</button></div>' +
+    (p.target !== "kit" ? '<div class="seg small"><button class="' + (sc === "my" ? "on" : "") + '" data-act="pickScope" data-v="my">My Exercises</button><button class="' + (sc === "lib" ? "on" : "") + '" data-act="pickScope" data-v="lib">Exercise Library</button></div>' : "") +
     '<input class="f" type="search" data-in="pickQ" placeholder="Search" value="' + esc(p.q) + '">' +
     '<div class="chips" style="margin:8px 0">' + ["All"].concat(PARTS).map((x) => '<button class="chip' + (p.part === x ? " on" : "") + '" data-act="pickPart" data-v="' + x + '">' + x + "</button>").join("") + "</div>";
   if (p.target !== "kit") h += '<div class="row" style="margin-bottom:8px"><select class="f fsel" data-in="pickEq" aria-label="Equipment filter"><option value="">Any equipment</option>' +
@@ -2834,7 +3419,7 @@ function sPicker() {
 }
 function pickRows(list, cnt) {
   const p = ui.pick;
-  if (!list.length) return '<div class="empty">No match. Tap “+ New” to create it.</div>';
+  if (!list.length) return '<div class="empty">' + (p.scope === "my" ? "Nothing in My Exercises matches. Try the Exercise Library, or tap “+ New”." : "No match. Tap “+ New” to create it.") + "</div>";
   return list.map((e) => { const i = p.sel.indexOf(e.id); return '<button class="list-item' + (i >= 0 ? " sel" : "") + '" data-act="pickToggle" data-id="' + e.id + '"><span class="chk">' + (i >= 0 ? i + 1 : "") + '</span><span class="grow"><b>' + esc(e.name) + '</b><br><span class="muted">' + e.part + (e.custom ? " · custom" : "") + "</span>" + ((e.needs || []).length ? '<span class="kit-row">' + kitBadges(e.needs) + "</span>" : "") + "</span>" + (cnt[e.id] ? '<span class="tag">' + cnt[e.id] + "×</span>" : "") + "</button>"; }).join("");
 }
 function sBuilder() {
@@ -2895,7 +3480,8 @@ function sExDetail() {
   let trend = "";
   if (pts.length >= 2) { const a = pts[0].v, b = pts[pts.length - 1].v, d = r2(b - a); trend = '<div class="muted" style="margin-top:4px">' + (d >= 0 ? "▲ +" : "▼ ") + fN(d) + " " + (m[0] === "sec" && ex.type === "cardio" ? "min" : m[2]) + " since " + fmtD(pts[0].t) + " · ○ = best</div>"; }
   let h = '<div class="sheet-head"><button class="btn sm" data-act="sheetClose">✕</button><h2>' + esc(ex.name) + "</h2></div>" +
-    '<div class="muted" style="margin-bottom:10px">' + ex.part + " · " + TYPES[ex.type] + (ex.custom ? " · custom" : "") + "</div>" +
+    '<div class="muted" style="margin-bottom:10px">' + esc(exCat(ex)) + " · " + ex.part + " · " + TYPES[ex.type] + (ex.custom ? " · custom" : "") + "</div>" +
+    '<div class="card"><div class="row"><span class="grow"><b>In My Exercises</b><br><span class="muted">Switch off to hide it from My Exercises. Your history stays.</span></span><button class="swbtn" data-act="myToggle" data-k="exercises" data-id="' + ex.id + '" aria-label="Show ' + esc(ex.name) + ' in My Exercises" aria-pressed="' + myOn("exercises", ex.id) + '">' + sw(myOn("exercises", ex.id)) + "</button></div></div>" +
     (kitFor(ex.id).length ? '<div class="row" style="margin-bottom:10px">' + kitTags(ex.id) + "</div>" : "") +
     '<div class="grid2">' + tiles.map((x) => '<div class="stat"><b>' + x[1] + '</b><span class="muted">' + x[0] + (x[2] ? " · " + fmtD(x[2]) : "") + "</span></div>").join("") + "</div>" +
     '<div class="card" style="margin-top:12px"><div class="chips">' + opts.map((o) => '<button class="chip' + (o[0] === m[0] ? " on" : "") + '" data-act="metric" data-v="' + o[0] + '">' + o[1] + "</button>").join("") + "</div>" +
@@ -3210,6 +3796,7 @@ const A = {
   pickClose: () => { const t = ui.pick && ui.pick.target; ui.pick = null; ui.sheet = t === "builder" ? "builder" : null; render(); },
   pickNew: () => { ui.pick.mk = { name: ui.pick.q, part: ui.pick.part !== "All" ? ui.pick.part : "Other", type: "weight" }; renderSheet(); },
   pickPart: (el) => { ui.pick.part = el.dataset.v; renderSheet(); },
+  pickScope: (el) => { ui.pick.scope = el.dataset.v; renderSheet(); },
   pickToggle: (el) => { const s = ui.pick.sel, i = s.indexOf(el.dataset.id); if (i >= 0) s.splice(i, 1); else s.push(el.dataset.id); renderSheet(); },
   pickAdd: () => pickCommit(false),
   pickAddSS: () => pickCommit(true),
@@ -3221,7 +3808,8 @@ const A = {
     const mk = mkObj(el), name = (mk.name || "").trim(); if (!name) { toast("Type a name first"); return; }
     if (db.exercises.some((e) => e.name.toLowerCase() === name.toLowerCase())) { toast("That exercise already exists"); return; }
     const ex = { id: "c-" + uid(), name, part: mk.part, type: mk.type, custom: true, needs: [] };
-    update((d) => { d.exercises.push(ex); });
+    if (mk.cat && EX_CATS.includes(mk.cat)) ex.cat = mk.cat;
+    update((d) => { d.exercises.push(ex); d.my.exercises = d.my.exercises || {}; d.my.exercises[ex.id] = true; });
     if (el.dataset.scope === "pick") { ui.pick.mk = null; ui.pick.q = ""; ui.pick.sel.push(ex.id); renderSheet(); } else { ui.newEx = null; render(); }
     toast("Added " + name);
   },
@@ -3278,8 +3866,7 @@ const A = {
   bpAll: () => { ui.bpAll = true; render(); },
   delBP: (el) => twoTap("delbp" + el.dataset.id, () => { update((d) => { d.bp = d.bp.filter((x) => x.id !== el.dataset.id); }); render(); }),
   /* exercises */
-  exPart: (el) => { ui.exPart = el.dataset.v; render(); },
-  newExOpen: () => { ui.newEx = { name: ui.exQ, part: ui.exPart !== "All" ? ui.exPart : "Other", type: "weight" }; render(); },
+  newExOpen: () => { const f = F("ex"); ui.newEx = { name: f.q || "", part: f.mu || "Other", type: "weight", cat: EX_CATS.includes(f.part) ? f.part : "" }; render(); },
   exDetail: (el) => { ui.exId = el.dataset.id; ui.metric = ""; ui.sheet = "exDetail"; render(); $("#sheetInner").scrollTop = 0; },
   metric: (el) => { ui.metric = el.dataset.v; renderSheet(); },
   sheetClose: () => { closeSheet(); render(); },
@@ -3496,6 +4083,7 @@ function pickCommit(asSS) {
     if (ui.kitEdit) ui.kitEdit.exIds = Array.from(new Set((ui.kitEdit.exIds || []).concat(p.sel)));
     ui.pick = null; ui.sheet = null; render(); return;
   }
+  update((d) => { d.my = d.my || {}; d.my.exercises = d.my.exercises || {}; p.sel.forEach((id) => { if (d.exercises.some((x) => x.id === id)) d.my.exercises[id] = true; }); });
   if (p.target === "builder") {
     p.sel.forEach((id) => { const ex = exOf(id), n = ex.type === "weight" ? 3 : 1, sets = []; for (let k = 0; k < n; k++) sets.push(newSet()); ui.rb.exercises.push({ exId: id, ss: g, rest: null, notes: null, lo: null, hi: null, kind: null, sets }); });
     ui.pick = null; ui.sheet = "builder"; render(); return;
@@ -3530,8 +4118,7 @@ const IN = {
     else d.settings[k] = el.value;
   }); },
   toolsW: (el) => { ui.tools.w = el.value; const pos = el.selectionStart; renderSheet(); const n = document.querySelector('[data-in="toolsW"]'); if (n) { n.focus(); try { n.setSelectionRange(pos, pos); } catch (e) { /* ignore */ } } },
-  exQ: (el) => { ui.exQ = el.value; const eq = F("ex").eq; $("#exListBox").innerHTML = exRows(exList(ui.exQ, ui.exPart, eq), useCounts(), exHidden(ui.exQ, ui.exPart, eq)); },
-  pickQ: (el) => { ui.pick.q = el.value; $("#pickList").innerHTML = pickRows(exList(ui.pick.q, ui.pick.part, ui.pick.eq, ui.pick.target === "kit"), useCounts()); },
+  pickQ: (el) => { ui.pick.q = el.value; $("#pickList").innerHTML = pickRows(exList(ui.pick.q, ui.pick.part, ui.pick.eq, ui.pick.target === "kit", pickScope(ui.pick)), useCounts()); },
   mk: (el) => { mkObj(el)[el.dataset.k] = el.value; },
   paste: (el) => { ui.paste = el.value; },
   setup: (el) => { ui.setup = ui.setup || {}; ui.setup[el.dataset.k] = el.dataset.k === "loadProg" ? el.checked : el.value; },
