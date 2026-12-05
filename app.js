@@ -7,6 +7,10 @@
      soon). Tiles are hideable. A small Switch control sits on the Me tile
      only when Shared device mode is on (off by default). Reminders sit
      below the tiles.
+   - v1.3.5: Dumbbells (fixed), Adjustable dumbbells and Kettlebells have an
+     expandable stock layer: tap the parent to list individual weights (or a
+     min–max range), each with its own on/off switch and a pair/single quantity.
+     Built so plates, bumpers and bands can use the same layer later.
    - v1.3.4: A full Equipment Library (generic master list, A–Z, tagged by
      category, each item with a show-in-My-Equipment switch). New items start
      off. Meditate and Sleep are first working versions, no longer Coming soon.
@@ -47,7 +51,7 @@
    ===================================================================== */
 "use strict";
 
-const APP_VERSION = "1.3.4";
+const APP_VERSION = "1.3.5";
 const KEY = "motarete.v1";
 const LEGACY_KEY = "motgym.v1";   // MOT Gym, copied in once on first launch
 const LEGACY_IDB = "motgym";
@@ -99,12 +103,12 @@ function defaults() {
   const o = { app: "MOT Arete", format: "jkm-gymlog", schema: 1, units: { weight: "kg", distance: "km", length: "cm" },
     settings: { rest: 150, sound: true, vibrate: true, theme: "dark", awake: true, rpe: false, blockStart: "", deloadEvery: 6, lastBackup: null, bar: 20,
       displayName: "", z2lo: 115, z2hi: 128, z2target: 210, stoic: true, setupDone: false, progLoaded: false,
-      features: defaultFeatures(), installNudgeDismissed: false, backupNudgeDismissed: false, libV: 3 },
+      features: defaultFeatures(), installNudgeDismissed: false, backupNudgeDismissed: false, libV: 4 },
     profile: defaultProfile(),
     exercises: seedExercises(), workouts: [], templates: [], body: [], bp: [], kit: seedKit(),
     stretches: seedStretches(), stretchRoutines: seedStretchRoutines(), stretchLog: [], breathLog: [],
     sits: seedSits(), meditateLog: [], sleepLog: [],
-    my: { workouts: {}, equipment: {}, stretching: defaultMyStretching(), sits: defaultMySits() }, nutrition: defaultNutrition(), medication: [], active: null, rest: null };
+    my: { workouts: {}, equipment: {}, stretching: defaultMyStretching(), sits: defaultMySits(), stock: {} }, nutrition: defaultNutrition(), medication: [], active: null, rest: null };
   progExercisesInto(o);
   return o;
 }
@@ -128,7 +132,7 @@ function migrate(j) {
   d.exercises.forEach((e) => { if (!have.has(e.id)) j.exercises.push(e); });
   libMigrate(j, legacy);
   nutMigrate(j);
-  j.settings.libV = 3;
+  j.settings.libV = 4;
   j.units = d.units; j.app = d.app; j.format = d.format; j.schema = 1; j.rest = null;
   if (j.active === undefined) j.active = null;
   delete j.exportedAt; delete j.note;
@@ -890,7 +894,7 @@ const EQ_SEED = [
   ["eq-adj-db", "Adjustable dumbbells", "Dumbbells", ""],
   ["eq-dumbbells", "Dumbbells", "Dumbbells", "Fixed-weight pairs."],
   ["eq-dbrack", "Dumbbell rack", "Dumbbells", "Storage."],
-  ["eq-kettlebell", "Kettlebell", "Kettlebells", "Including competition bells."],
+  ["eq-kettlebell", "Kettlebells", "Kettlebells", "Including competition bells."],
   ["eq-bench", "Bench", "Benches", "Flat or adjustable."],
   ["eq-bench-fid", "Adjustable bench", "Benches", "FID: flat, incline and decline."],
   ["eq-hipthrust", "Hip-thrust bench", "Benches", ""],
@@ -967,6 +971,86 @@ const EQ_SEED = [
   ["eq-smartring", "Smart ring", "Trackers", ""]
 ];
 function seedKit() { return EQ_SEED.map(([id, name, cat, notes]) => ({ id, name, kind: cat, cat, notes, exIds: [], custom: false })); }
+
+/* Generic stock layer under a library item. The same shape can later hold
+   plates, bumpers or bands; only dumbbells (fixed), adjustable dumbbells
+   (a min–max range) and kettlebells use it in this version. Public ladders
+   are generic and start off. */
+const EQ_STOCK = {
+  "eq-dumbbells": { type: "weights", unit: "pair", ladder: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12.5, 15, 17.5, 20, 22.5, 25, 27.5, 30, 32.5, 35, 37.5, 40, 42.5, 45, 47.5, 50] },
+  "eq-adj-db": { type: "range", unit: "pair", min: 2.5, max: 24 },
+  "eq-kettlebell": { type: "weights", unit: "single", ladder: [4, 6, 8, 10, 12, 14, 16, 18, 20, 24, 28, 32, 36, 40, 48] }
+};
+function eqStockSpec(id) { return EQ_STOCK[id] || null; }
+function kgKey(kg) { const n = Number(kg); return isFinite(n) ? String(n) : ""; }
+function stockBag(id) {
+  const s = db && db.my && db.my.stock && db.my.stock[id];
+  return s && typeof s === "object" ? s : { items: {}, custom: [], range: {} };
+}
+function stockEnsure(d, id) {
+  d.my = d.my || {};
+  d.my.stock = d.my.stock || {};
+  if (!d.my.stock[id] || typeof d.my.stock[id] !== "object") d.my.stock[id] = { items: {}, custom: [], range: {} };
+  const b = d.my.stock[id];
+  if (!b.items || typeof b.items !== "object") b.items = {};
+  if (!Array.isArray(b.custom)) b.custom = [];
+  if (!b.range || typeof b.range !== "object") b.range = {};
+  return b;
+}
+function stockList(id) {
+  const spec = eqStockSpec(id);
+  if (!spec || spec.type !== "weights") return [];
+  const bag = stockBag(id);
+  const rows = spec.ladder.map((kg) => {
+    const it = (bag.items || {})[kgKey(kg)] || {};
+    return { sid: kgKey(kg), kg, unit: it.unit || spec.unit, on: !!it.on, custom: false };
+  });
+  (bag.custom || []).forEach((c) => {
+    rows.push({ sid: c.id, kg: c.kg, unit: c.unit || spec.unit, on: !!c.on, custom: true, notes: c.notes || "" });
+  });
+  rows.sort((a, b) => (a.kg - b.kg) || String(a.sid).localeCompare(String(b.sid)));
+  return rows;
+}
+function stockOnCount(id) {
+  const spec = eqStockSpec(id);
+  if (!spec) return { on: 0, total: 0 };
+  if (spec.type === "range") {
+    const r = stockBag(id).range || {}, min = r.min != null ? r.min : spec.min, max = r.max != null ? r.max : spec.max;
+    return { on: r.on ? 1 : 0, total: 1, min, max, unit: r.unit || spec.unit, rangeOn: !!r.on };
+  }
+  const list = stockList(id);
+  return { on: list.filter((x) => x.on).length, total: list.length };
+}
+function stockSummary(id) {
+  const spec = eqStockSpec(id);
+  if (!spec) return "";
+  const c = stockOnCount(id);
+  if (spec.type === "range") {
+    if (c.min != null && c.max != null) return (c.rangeOn ? "" : "Range off · ") + fN(c.min) + "–" + fN(c.max) + " kg";
+    return "Set a min–max range";
+  }
+  return c.on + " of " + c.total + " weight" + (c.total === 1 ? "" : "s");
+}
+function stockOwnedKg(id) { return stockList(id).filter((x) => x.on).map((x) => x.kg); }
+function ownedWeightSuggestions(ex) {
+  const needs = (ex && ex.needs) || [], kg = [];
+  ["eq-dumbbells", "eq-kettlebell"].forEach((id) => {
+    if (needs.includes(id)) stockOwnedKg(id).forEach((w) => { if (kg.indexOf(w) < 0) kg.push(w); });
+  });
+  kg.sort((a, b) => a - b);
+  return kg;
+}
+function stockMatchesQ(k, q) {
+  if (!q || !eqStockSpec(k.id)) return false;
+  const spec = eqStockSpec(k.id);
+  if (spec.type === "weights") return stockList(k.id).some((r) => (fN(r.kg) + " kg " + r.unit).toLowerCase().includes(q) || String(r.kg).includes(q));
+  const c = stockOnCount(k.id);
+  return (fN(c.min) + "–" + fN(c.max) + " kg").toLowerCase().includes(q);
+}
+function unitBtn(id, sid, unit, extra) {
+  return '<button class="btn sm eq-unit" data-act="eqStockUnit" data-id="' + id + '" data-sid="' + esc(sid) + '"' + (extra || "") + ' aria-label="Quantity: ' + (unit === "single" ? "single, tap for pair" : "pair, tap for single") + '">' + (unit === "single" ? "Single" : "Pair") + "</button>";
+}
+
 
 /* Works out which kit an exercise needs from its name (only used when the exercise has no tags yet, or when refreshing stock tags). */
 function autoNeeds(ex) {
@@ -1113,6 +1197,7 @@ function libMigrate(j, legacy) {
   const haveR = new Set(j.stretchRoutines.map((x) => x.id)); seedStretchRoutines().forEach((x) => { if (!haveR.has(x.id)) j.stretchRoutines.push(x); });
   if (!j.my || typeof j.my !== "object") j.my = {};
   ["workouts", "equipment", "stretching", "sits"].forEach((k) => { if (!j.my[k] || typeof j.my[k] !== "object") j.my[k] = {}; });
+  if (!j.my.stock || typeof j.my.stock !== "object") j.my.stock = {};
   if (!Object.keys(j.my.sits).length) j.my.sits = defaultMySits();
   progExercisesInto(j);
   const before = new Set((j.exercises || []).filter((e) => Array.isArray(e.needs)).map((e) => e.id));
@@ -1197,14 +1282,46 @@ function filtBar(scope, parts, o) {
 function kitUseCount(id) { return db.exercises.filter((e) => (e.needs || []).includes(id)).length + (db.stretches || []).filter((e) => (e.needs || []).includes(id)).length; }
 function eqRows(scope) {
   const f = F("eq"), q = (f.q || "").trim().toLowerCase(), cat = (f.part && f.part !== "All") ? f.part : "";
-  const list = (db.kit || []).filter((k) => (!q || k.name.toLowerCase().includes(q) || (k.notes || "").toLowerCase().includes(q) || (k.cat || "").toLowerCase().includes(q)) && (!cat || k.cat === cat) && (scope === "lib" || eqAvail(k.id)))
+  const list = (db.kit || []).filter((k) => (!q || k.name.toLowerCase().includes(q) || (k.notes || "").toLowerCase().includes(q) || (k.cat || "").toLowerCase().includes(q) || stockMatchesQ(k, q)) && (!cat || k.cat === cat) && (scope === "lib" || eqAvail(k.id)))
     .sort((a, b) => (a.id === EQ_BODY ? -1 : b.id === EQ_BODY ? 1 : a.name.localeCompare(b.name)));
   if (!list.length) return '<div class="empty">' + (scope === "my" ? "Nothing here yet. Open the Equipment Library and switch on the kit you have." : "No match.") + "</div>";
   return list.map((k) => {
-    const n = kitUseCount(k.id), on = eqAvail(k.id);
-    return '<div class="list-item lrow"><span class="grow"><b>' + esc(k.name) + '</b><br><span class="muted">' + (k.cat && k.id !== EQ_BODY ? esc(k.cat) + " · " : "") + (n ? n + " exercise" + (n === 1 ? "" : "s") + " and stretches use it" : "Not used yet") + (k.notes ? " · " + esc(k.notes) : "") + "</span></span>" +
-      (k.id === EQ_BODY ? '<span class="tag">Always on</span>' : '<button class="btn sm" data-act="kitEdit" data-id="' + k.id + '">Edit</button><button class="swbtn" data-act="myToggle" data-k="equipment" data-id="' + k.id + '" aria-label="Show ' + esc(k.name) + ' in My Equipment" aria-pressed="' + on + '">' + sw(on) + "</button>") + "</div>";
+    const n = kitUseCount(k.id), on = eqAvail(k.id), spec = eqStockSpec(k.id);
+    const open = !!(spec && ((ui.eqOpen && ui.eqOpen[k.id]) || (q && stockMatchesQ(k, q))));
+    const sub = stockSummary(k.id);
+    let row = '<div class="list-item lrow' + (spec ? " eq-parent" : "") + '">';
+    if (spec) {
+      row += '<button class="eq-open" data-act="eqOpen" data-id="' + k.id + '" aria-expanded="' + open + '"><span class="eq-chev" aria-hidden="true">›</span><span class="grow"><b>' + esc(k.name) + '</b><br><span class="muted">' +
+        (k.cat && k.id !== EQ_BODY ? esc(k.cat) + " · " : "") + esc(sub) + (n ? " · " + n + " exercise" + (n === 1 ? "" : "s") + " use it" : "") + (k.notes ? " · " + esc(k.notes) : "") + "</span></span></button>";
+    } else {
+      row += '<span class="grow"><b>' + esc(k.name) + '</b><br><span class="muted">' + (k.cat && k.id !== EQ_BODY ? esc(k.cat) + " · " : "") + (n ? n + " exercise" + (n === 1 ? "" : "s") + " and stretches use it" : "Not used yet") + (k.notes ? " · " + esc(k.notes) : "") + "</span></span>";
+    }
+    row += (k.id === EQ_BODY ? '<span class="tag">Always on</span>' : '<button class="btn sm" data-act="kitEdit" data-id="' + k.id + '">Edit</button><button class="swbtn" data-act="myToggle" data-k="equipment" data-id="' + k.id + '" aria-label="Show ' + esc(k.name) + ' in My Equipment" aria-pressed="' + on + '">' + sw(on) + "</button>") + "</div>";
+    if (open && spec) row += eqStockRows(k, spec);
+    return row;
   }).join("");
+}
+function eqStockRows(k, spec) {
+  if (spec.type === "range") {
+    const c = stockOnCount(k.id), draft = (ui.eqAdd && ui.eqAdd[k.id]) || {};
+    return '<div class="eq-sub" data-parent="' + k.id + '">' +
+      '<label class="muted eq-rlab">Min<input class="f" inputmode="decimal" data-in="eqRange" data-id="' + k.id + '" data-k="min" value="' + (c.min != null ? fN(c.min) : "") + '" placeholder="2.5"></label>' +
+      '<label class="muted eq-rlab">Max<input class="f" inputmode="decimal" data-in="eqRange" data-id="' + k.id + '" data-k="max" value="' + (c.max != null ? fN(c.max) : "") + '" placeholder="24"></label>' +
+      unitBtn(k.id, "range", c.unit, ' data-range="1"') +
+      '<button class="swbtn" data-act="eqRangeOn" data-id="' + k.id + '" aria-label="Use this adjustable range" aria-pressed="' + c.rangeOn + '">' + sw(c.rangeOn) + "</button></div>";
+  }
+  const draft = (ui.eqAdd && ui.eqAdd[k.id]) || { kg: "", unit: spec.unit };
+  if (!draft.unit) draft.unit = spec.unit;
+  let h = stockList(k.id).map((r) => {
+    return '<div class="eq-sub" data-parent="' + k.id + '"><span class="grow"><b>' + esc(fN(r.kg) + " kg") + "</b>" + (r.notes ? '<br><span class="muted">' + esc(r.notes) + "</span>" : "") + "</span>" +
+      unitBtn(k.id, r.sid, r.unit, r.custom ? ' data-custom="1"' : "") +
+      (r.custom ? '<button class="btn sm" data-act="eqStockDel" data-id="' + k.id + '" data-sid="' + esc(r.sid) + '">Remove</button>' : "") +
+      '<button class="swbtn" data-act="eqStockOn" data-id="' + k.id + '" data-sid="' + esc(r.sid) + '"' + (r.custom ? ' data-custom="1"' : "") + ' aria-label="Have ' + esc(fN(r.kg) + " kg") + '" aria-pressed="' + r.on + '">' + sw(r.on) + "</button></div>";
+  }).join("");
+  h += '<div class="eq-sub eq-add"><input class="f grow" inputmode="decimal" data-in="eqAddKg" data-id="' + k.id + '" value="' + esc(draft.kg || "") + '" placeholder="Add a weight, kg">' +
+    '<button class="btn sm eq-unit" data-act="eqAddUnit" data-id="' + k.id + '">' + (draft.unit === "single" ? "Single" : "Pair") + "</button>" +
+    '<button class="btn sm" data-act="eqAddSave" data-id="' + k.id + '">+ Add</button></div>';
+  return h;
 }
 function vEquipment() {
   const seg = ui.eqSeg || "my", f = F("eq");
@@ -1215,7 +1332,7 @@ function vEquipment() {
     h += '<div class="chips">' + ["All"].concat(EQ_CATS).map((p) => '<button class="chip' + ((f.part || "All") === p ? " on" : "") + '" data-act="fPart" data-s="eq" data-v="' + p + '">' + p + "</button>").join("") + "</div>";
   }
   h += '<div class="card" style="padding:0" id="fl-eq">' + eqRows(seg) + "</div>";
-  h += '<div class="muted" style="margin:8px 4px">' + (seg === "my" ? "My Equipment is what you have or use. “Only what I can do” hides exercises, routines and stretches that need anything not switched on here." : "The Library holds every item, A–Z, tagged by category. Switch an item on to show it in My Equipment. You can add your own kit with + Add. New items start off, except Bodyweight.") + "</div>";
+  h += '<div class="muted" style="margin:8px 4px">' + (seg === "my" ? "My Equipment is what you have or use. “Only what I can do” hides exercises, routines and stretches that need anything not switched on here." : "The Library holds every item, A–Z, tagged by category. Switch an item on to show it in My Equipment. Tap Dumbbells, Adjustable dumbbells or Kettlebells to list individual weights (or a min–max range), each with its own switch and a pair or single quantity. You can add a custom weight. You can add your own kit with + Add. New items start off, except Bodyweight.") + "</div>";
   return h;
 }
 
@@ -1837,7 +1954,7 @@ const ui = {
   setPage: null,
   picker: {},
   secForm: {},
-  eqSeg: "my", rtSeg: "my", stSeg: "my", slKind: "routines", br: null, sr: null, sb: null, newSt: null, stId: null
+  eqSeg: "my", rtSeg: "my", stSeg: "my", slKind: "routines", br: null, sr: null, sb: null, newSt: null, stId: null, eqOpen: {}, eqAdd: {}
 };
 ui.rest = null;
 
@@ -2094,6 +2211,15 @@ function restore(text, mode) {
     d.sits = mergeIn(d.sits || [], j.sits); d.meditateLog = mergeIn(d.meditateLog || [], j.meditateLog); d.sleepLog = mergeIn(d.sleepLog || [], j.sleepLog);
     d.my = d.my || { workouts: {}, equipment: {}, stretching: {}, sits: {} };
     ["workouts", "equipment", "stretching", "sits"].forEach((k) => { d.my[k] = Object.assign(d.my[k] || {}, (j.my || {})[k] || {}); });
+    if (j.my && j.my.stock && typeof j.my.stock === "object") {
+      d.my.stock = d.my.stock || {};
+      Object.keys(j.my.stock).forEach((pid) => {
+        const src = j.my.stock[pid] || {}, dst = d.my.stock[pid] || (d.my.stock[pid] = { items: {}, custom: [], range: {} });
+        dst.items = Object.assign(dst.items || {}, src.items || {});
+        dst.custom = mergeIn(dst.custom || [], src.custom || []);
+        if (src.range) dst.range = Object.assign(dst.range || {}, src.range);
+      });
+    }
     nutMerge(d, j);
     tagExercises(d); (d.kit || []).forEach((k) => { if (k.custom === undefined) k.custom = !SEED_ID.test(k.id); });
     if (j.settings) Object.assign(d.settings, j.settings);
@@ -2463,6 +2589,7 @@ function readinessHRCard(a) {
 function exerciseCard(we, i, a, letters) {
   const ex = exOf(we.exId), F = fieldsFor(ex.type), L = setLabels(we.sets), rpe = db.settings.rpe && ex.type === "weight";
   const letter = we.ss ? letters[we.ss] : null, best = ex.type === "weight" ? bestE1(we.exId) : 0, sug = suggestion(we);
+  const wSug = ownedWeightSuggestions(ex), wListId = wSug.length ? "eqW-" + i : "";
   let h = '<div class="card' + (letter ? " ss" : "") + '" style="padding:12px 10px">' +
     '<div class="row"><button class="ex-name" data-act="exDetail" data-id="' + we.exId + '">' + esc(ex.name) + "</button>" +
     (letter ? '<span class="tag ss">Superset ' + letter + "</span>" : "") + (we.kind === "posture" ? '<span class="tag">posture</span>' : "") + kitTags(we.exId) + "</div>";
@@ -2477,10 +2604,11 @@ function exerciseCard(we, i, a, letters) {
     h += '<div class="set-row' + (rpe ? " rpe" : "") + (s.done ? " done" : "") + '">' +
       '<button class="stype ' + s.type + '" data-act="stype" data-e="' + i + '" data-s="' + j + '" aria-label="Set type (tap to change)">' + L[j] + "</button>" +
       '<button class="prev tap" data-act="usePrev" data-e="' + i + '" data-s="' + j + '" aria-label="Copy previous into this set">' + esc(prevTxt) + (isPR ? '<span class="pr-mini">🏆 PR</span>' : "") + "</button>" +
-      F.map((f) => '<input inputmode="decimal" enterkeyhint="next" data-in="set" data-e="' + i + '" data-s="' + j + '" data-k="' + f[0] + '" value="' + fN(getF(s, f[0])) + '" placeholder="' + (ph ? fN(getF(ph, f[0])) : "") + '">').join("") +
+      F.map((f) => '<input inputmode="decimal" enterkeyhint="next" data-in="set" data-e="' + i + '" data-s="' + j + '" data-k="' + f[0] + '"' + (f[0] === "w" && wListId ? ' list="' + wListId + '"' : "") + ' value="' + fN(getF(s, f[0])) + '" placeholder="' + (ph ? fN(getF(ph, f[0])) : "") + '">').join("") +
       (rpe ? '<input inputmode="decimal" data-in="set" data-e="' + i + '" data-s="' + j + '" data-k="rpe" value="' + fN(s.rpe) + '">' : "") +
       '<button class="tick" data-act="tick" data-e="' + i + '" data-s="' + j + '" aria-label="Log set">✓</button></div>';
   });
+  if (wListId) h += '<datalist id="' + wListId + '">' + wSug.map((w) => '<option value="' + fN(w) + '">').join("") + "</datalist>";
   const linked = we.ss && a.exercises[i + 1] && a.exercises[i + 1].ss === we.ss;
   h += '<div class="row" style="margin-top:4px"><button class="btn sm grow" data-act="addSet" data-e="' + i + '">+ Set</button>' +
     '<button class="btn sm" data-act="fillAll" data-e="' + i + '" title="Fill every empty set from last time / plan">⤓ Fill</button>' +
@@ -3164,6 +3292,71 @@ const A = {
   emailResetStub: () => { requestEmailReset(); },
 
   /* kit */
+  eqOpen: (el) => { const id = el.dataset.id; ui.eqOpen = ui.eqOpen || {}; ui.eqOpen[id] = !ui.eqOpen[id]; keepScroll(render); },
+  eqStockOn: (el) => {
+    const id = el.dataset.id, sid = el.dataset.sid, custom = el.dataset.custom === "1";
+    update((d) => {
+      const b = stockEnsure(d, id);
+      if (custom) { const c = (b.custom || []).find((x) => x.id === sid); if (c) c.on = !c.on; if (c && c.on) d.my.equipment[id] = true; }
+      else { const cur = b.items[sid] || { unit: (eqStockSpec(id) || {}).unit || "pair", on: false }; cur.on = !cur.on; b.items[sid] = cur; if (cur.on) d.my.equipment[id] = true; }
+    });
+    keepScroll(render);
+  },
+  eqStockUnit: (el) => {
+    const id = el.dataset.id, sid = el.dataset.sid, custom = el.dataset.custom === "1", isRange = el.dataset.range === "1";
+    update((d) => {
+      const b = stockEnsure(d, id), spec = eqStockSpec(id) || {};
+      if (isRange) { b.range.unit = (b.range.unit || spec.unit) === "single" ? "pair" : "single"; }
+      else if (custom) { const c = (b.custom || []).find((x) => x.id === sid); if (c) c.unit = c.unit === "single" ? "pair" : "single"; }
+      else { const cur = b.items[sid] || { unit: spec.unit || "pair", on: false }; cur.unit = (cur.unit || spec.unit) === "single" ? "pair" : "single"; b.items[sid] = cur; }
+    });
+    keepScroll(render);
+  },
+  eqRangeOn: (el) => {
+    const id = el.dataset.id, spec = eqStockSpec(id);
+    update((d) => {
+      const b = stockEnsure(d, id);
+      if (b.range.min == null && spec) b.range.min = spec.min;
+      if (b.range.max == null && spec) b.range.max = spec.max;
+      if (!b.range.unit && spec) b.range.unit = spec.unit;
+      b.range.on = !b.range.on;
+      if (b.range.on) d.my.equipment[id] = true;
+    });
+    keepScroll(render);
+  },
+  eqAddUnit: (el) => {
+    const id = el.dataset.id, spec = eqStockSpec(id) || {};
+    ui.eqAdd = ui.eqAdd || {};
+    const d = ui.eqAdd[id] || (ui.eqAdd[id] = { kg: "", unit: spec.unit || "pair" });
+    d.unit = d.unit === "single" ? "pair" : "single";
+    keepScroll(render);
+  },
+  eqAddSave: (el) => {
+    const id = el.dataset.id, spec = eqStockSpec(id);
+    if (!spec || spec.type !== "weights") return;
+    const draft = (ui.eqAdd && ui.eqAdd[id]) || {};
+    const kg = num(draft.kg);
+    if (kg == null || kg <= 0) { toast("Type a weight in kg"); return; }
+    const unit = draft.unit || spec.unit, key = kgKey(kg);
+    update((d) => {
+      const b = stockEnsure(d, id);
+      d.my.equipment[id] = true;
+      if (spec.ladder.some((x) => kgKey(x) === key)) {
+        b.items[key] = Object.assign(b.items[key] || {}, { on: true, unit });
+      } else {
+        const exists = (b.custom || []).find((c) => kgKey(c.kg) === key);
+        if (exists) { exists.on = true; exists.unit = unit; }
+        else b.custom.push({ id: uid(), kg, unit, on: true });
+      }
+    });
+    if (ui.eqAdd) ui.eqAdd[id] = { kg: "", unit };
+    toast("Weight added"); keepScroll(render);
+  },
+  eqStockDel: (el) => {
+    const id = el.dataset.id, sid = el.dataset.sid;
+    update((d) => { const b = stockEnsure(d, id); b.custom = (b.custom || []).filter((c) => c.id !== sid); });
+    keepScroll(render);
+  },
   kitNew: () => { ui.kitEdit = { id: uid(), name: "", notes: "", kind: "Conditioning", cat: "Conditioning", exIds: [] }; render(); },
   kitEdit: (el) => { const k = (db.kit || []).find((x) => x.id === el.dataset.id); if (k) { ui.kitEdit = clone(k); ui.kitEdit.exIds = db.exercises.filter((e) => (e.needs || []).includes(k.id)).map((e) => e.id); render(); } },
   kitCancel: () => { ui.kitEdit = null; render(); },
@@ -3647,6 +3840,11 @@ const IN5 = {
   medNew: (el) => { ui.medNew = ui.medNew || { name: "", dose: "", timing: "", reason: "" }; ui.medNew[el.dataset.k] = el.value; }
 };
 Object.assign(IN, IN5);
+const IN6 = {
+  eqAddKg: (el) => { const id = el.dataset.id, spec = eqStockSpec(id) || {}; ui.eqAdd = ui.eqAdd || {}; const d = ui.eqAdd[id] || (ui.eqAdd[id] = { kg: "", unit: spec.unit || "pair" }); d.kg = el.value; },
+  eqRange: (el) => { const id = el.dataset.id, k = el.dataset.k, v = num(el.value); update((d) => { const b = stockEnsure(d, id); if (v == null) delete b.range[k]; else b.range[k] = v; }); }
+};
+Object.assign(IN, IN6);
 /* ==== NUTRITION END ==== */
 
 /* =====================================================================

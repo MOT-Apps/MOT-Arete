@@ -355,3 +355,15 @@ select.f { appearance: auto; }
 
 /* v1.3.4 Meditate: a still circle, not a breathing pulse */
 .md-still { transform: scale(.86) !important; opacity: .9; transition: none; }
+
+/* v1.3.5: expandable stock under a library item (dumbbells, kettlebells, later plates) */
+.eq-parent { align-items: center; }
+.eq-open { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; min-height: 44px; padding: 0; border: 0; background: none; text-align: left; color: inherit; font: inherit; cursor: pointer; }
+.eq-chev { flex: none; display: inline-block; width: 1em; font-weight: 800; color: var(--muted, #6b6458); transform: rotate(0deg); transition: transform .15s ease; }
+.eq-open[aria-expanded="true"] .eq-chev { transform: rotate(90deg); }
+.eq-sub { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 48px; padding: 6px 12px 6px 28px; border-bottom: 1px solid var(--line); background: var(--card2); box-sizing: border-box; }
+.eq-sub .grow { min-width: 0; }
+.eq-unit { min-width: 64px; flex: none; }
+.eq-add { gap: 8px; }
+.eq-rlab { flex: 1; min-width: 0; margin: 0; }
+.eq-rlab input { margin-top: 2px; }

@@ -1,6 +1,6 @@
 # MOT Arete
 
-MOT Arete is an all-in-one health app that runs in your phone's or computer's web browser and works offline once it has loaded. Arete is the Greek word for excellence. Version 1.3.4.
+MOT Arete is an all-in-one health app that runs in your phone's or computer's web browser and works offline once it has loaded. Arete is the Greek word for excellence. Version 1.3.5.
 
 ## What's in it
 - **Splash and welcome**: a short Arete / by MOT opening, then **Welcome to Arete – Your All-In-One Health App** with First name, Last name and a masked six-digit PIN (placeholders only), or straight to the saved profile's home if you ticked “Stay on this profile”.
@@ -24,7 +24,7 @@ MOT Arete is an all-in-one health app that runs in your phone's or computer's we
 ## Libraries and My lists
 Workouts, equipment, stretching and meditation sits each have a **Library** (everything on offer) and a **My** list (what this profile uses). My lists are the default view in each section. Every library item has a switch to show it in My list; each profile has its own switches. **Settings › My lists** links to My Workouts, My Equipment, My Stretching and My Sits and has **Reset my lists**, which switches the starter items back to their defaults and keeps what you made or imported yourself. Nothing is ever deleted by a reset.
 
-**Equipment Library** (Workout › Equipment): a full master list of common gym and home kit, listed A–Z and tagged by category (bars, plates, dumbbells, kettlebells, benches, racks and machines, cables and attachments, bands and suspension, conditioning, cardio, floor and mats, recovery, and trackers). Bodyweight is always on; everything else starts off. Search and category chips help you find an item. You can add your own. The public list uses generic names only; a profile can switch on what it actually has, or add its own named items.
+**Equipment Library** (Workout › Equipment): a full master list of common gym and home kit, listed A–Z and tagged by category (bars, plates, dumbbells, kettlebells, benches, racks and machines, cables and attachments, bands and suspension, conditioning, cardio, floor and mats, recovery, and trackers). Bodyweight is always on; everything else starts off. Search and category chips help you find an item. You can add your own. Tap **Dumbbells**, **Adjustable dumbbells** or **Kettlebells** to open a list of individual weights (or a min–max range for adjustable bells). Each weight has its own on/off switch and a pair or single quantity; the parent row shows a count such as “10 of 26 weights”. A standard public ladder is included, all off; you can add a custom weight. The same layer is built so plates, bumpers and bands can use it later. The public list uses generic names only; a profile can switch on what it actually has, or add its own named items. When you log a set, if that exercise needs dumbbells or kettlebells, the kg box suggests the weights you have switched on; you can still type any weight.
 
 **Kit tags and “Only what I can do”**: each exercise, routine and stretch carries kit tags (editable on the exercise). With **Only what I can do** on (the default; a switch under Features and on the filter rows) anything that needs kit you have not switched on is hidden, and a short line says how many were hidden. Exercises, the exercise picker and the libraries also have search, a body-part (or area) filter and an equipment filter.
 
@@ -34,6 +34,9 @@ There is no account and no sign-in. Several people can use Arete on the same dev
 Under **Settings › Account** you can change the PIN, reset it, and set the **device admin PIN**. A PIN you choose is stored only as a salted SHA-256 hash on this device; the digits are never saved. **Reset PIN** sets it back to the date of birth (ddmmyy) and needs the admin PIN to have been set first, and the date of birth to be known. The admin PIN is also stored only as a salted hash. Reset by email is not available in this build, because it would need a server.
 
 If an earlier single-user copy of the app (`motarete.v1`) is found, the welcome screen says “Found your earlier workouts — they’ll be added to this profile”, and they are added to the first profile you create. If you used MOT Gym before, the app can copy that data in the same way, but only when both apps are opened in the same browser on the same site. On different sites, export a backup from MOT Gym and import that file into your profile.
+
+## Updating from 1.3.4
+A 1.3.4 profile opens with everything it had, including the equipment switches you already turned on. Dumbbells, Adjustable dumbbells and Kettlebells now open to a list of individual weights (or a min–max range). Every public weight starts off, so walk those three items once and switch on what you have; you can mark each as a pair or a single, and add a weight that is not on the ladder. Your logs, routines and other kit switches are not changed.
 
 ## Updating from 1.3.3
 A 1.3.3 profile opens with everything it had. The Equipment Library gains the rest of the master list; items you already switched on stay on, and the new items start off, so you may want to walk the library once and switch on anything you have (for example a Smith machine or a SkiErg, which used to sit under a broader “Weight machine” or “Cardio machine” label). Stock exercise kit tags are refreshed to the more specific items, and any kit you added yourself is kept. Meditate and Sleep are now live first versions rather than Coming soon screens; both start empty aside from the starter sits (Quiet sit and Sit with the day's line are on in My Sits). The Me snapshot can show sleep (on by default). Backups made by 1.3.4 include sits, meditation sessions and the sleep log.
@@ -73,7 +76,7 @@ The backup is a plain `.json` file in the `jkm-gymlog` format, which is also how
 - **Mac**: in Safari choose File, then **Add to Dock**.
 
 ## For whoever hosts it
-It is plain HTML, CSS and JavaScript with no build step. Upload the folder contents as they are to any static HTTPS host, in a sub-folder such as `/mot-arete/` (all paths are relative). Files: `index.html`, `styles.css`, `app.js`, `quotes.js`, `sw.js`, `manifest.json`, `icons/`. When you change a file, change the cache name (`mot-arete-v1.3.4`) in `sw.js` so devices pick up the update. The icons are plain PNGs; the script that drew them is not shipped with the app.
+It is plain HTML, CSS and JavaScript with no build step. Upload the folder contents as they are to any static HTTPS host, in a sub-folder such as `/mot-arete/` (all paths are relative). Files: `index.html`, `styles.css`, `app.js`, `quotes.js`, `sw.js`, `manifest.json`, `icons/`. When you change a file, change the cache name (`mot-arete-v1.3.5`) in `sw.js` so devices pick up the update. The icons are plain PNGs; the script that drew them is not shipped with the app.
 
 To try it locally: `python3 -m http.server 8765`, then open `http://localhost:8765`.
 
