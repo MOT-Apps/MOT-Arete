@@ -7,6 +7,11 @@
      soon). Tiles are hideable. A small Switch control sits on the Me tile
      only when Shared device mode is on (off by default). Reminders sit
      below the tiles.
+   - v1.3.9: Exercise detail can play a silent looping demo clip. The first
+     five Tina demos are Kettlebell Swing (Two Hand), Pistol Squat,
+     Deadlift (Barbell), Overhead Squat (Barbell) and Power Clean (Barbell).
+     Clips live in assets/videos and are keyed by exercise id, so later
+     batches only need a new file and one mapping row.
    - v1.3.8: Stretching Library gains Athlean-X Daily 5 Exercises 31/05/26,
      a five-minute floor routine with no kit, plus its five moves. The same
      five are added to the Exercise Library under Mobility. New items start
@@ -67,7 +72,7 @@
    ===================================================================== */
 "use strict";
 
-const APP_VERSION = "1.3.8";
+const APP_VERSION = "1.3.9";
 const KEY = "motarete.v1";
 const LEGACY_KEY = "motgym.v1";   // MOT Gym, copied in once on first launch
 const LEGACY_IDB = "motgym";
@@ -637,6 +642,17 @@ function seedExercises() {
 }
 const EXLIB_CAT = {}; // id -> category for the shipped library
 EXLIB.forEach(([name, cat]) => { EXLIB_CAT["x-" + slug(name)] = cat; });
+/* Silent looping demo clips, keyed by exercise id. Filename matches the id.
+   To add a later batch (Tina, Athlean 5, and so on): drop assets/videos/<id>.mp4
+   and add one row here. Exercises with no row keep the usual detail sheet. */
+const EX_DEMO = {
+  "x-deadlift-barbell": "x-deadlift-barbell.mp4",
+  "x-kettlebell-swing-two-hand": "x-kettlebell-swing-two-hand.mp4",
+  "x-overhead-squat-barbell": "x-overhead-squat-barbell.mp4",
+  "x-pistol-squat": "x-pistol-squat.mp4",
+  "x-power-clean-barbell": "x-power-clean-barbell.mp4"
+};
+const exDemoSrc = (id) => { const file = EX_DEMO[id]; return file ? "assets/videos/" + file : ""; };
 function defaults() {
   const o = { app: "MOT Arete", format: "jkm-gymlog", schema: 1, units: { weight: "kg", distance: "km", length: "cm" },
     settings: { rest: 150, sound: true, vibrate: true, theme: "dark", awake: true, rpe: false, blockStart: "", deloadEvery: 6, lastBackup: null, bar: 20,
@@ -2835,7 +2851,7 @@ function tgtTxt(s, type) {
   if (type === "duration") return (s.sec != null ? s.sec + "s" : "") + (s.w ? " +" + fN(s.w) + " kg" : "");
   return (s.w != null ? fN(s.w) + " kg" : "") + (s.r != null ? (s.w != null ? " × " : "") + s.r + " reps" : "");
 }
-function closeSheet() { ui.sheet = null; ui.pick = null; ui.exId = null; ui.sr = null; ui.sb = null; ui.stId = null; $("#sheet").hidden = true; }
+function closeSheet() { pauseExDemo(); ui.sheet = null; ui.pick = null; ui.exId = null; ui.sr = null; ui.sb = null; ui.stId = null; $("#sheet").hidden = true; }
 
 /* ---------------- import / export ---------------- */
 const buildJSON = () => JSON.stringify({ ...db, exportedAt: new Date().toISOString(), note: "MOT Arete backup (jkm-gymlog format). start/end are epoch milliseconds. Weights kg, distance km, durations seconds. Set type N normal, W warm-up, D drop, F failure. e1RM uses Epley." }, null, 1);
@@ -3497,6 +3513,7 @@ function sExDetail() {
   if (pts.length >= 2) { const a = pts[0].v, b = pts[pts.length - 1].v, d = r2(b - a); trend = '<div class="muted" style="margin-top:4px">' + (d >= 0 ? "▲ +" : "▼ ") + fN(d) + " " + (m[0] === "sec" && ex.type === "cardio" ? "min" : m[2]) + " since " + fmtD(pts[0].t) + " · ○ = best</div>"; }
   let h = '<div class="sheet-head"><button class="btn sm" data-act="sheetClose">✕</button><h2>' + esc(ex.name) + "</h2></div>" +
     '<div class="muted" style="margin-bottom:10px">' + esc(exCat(ex)) + " · " + ex.part + " · " + TYPES[ex.type] + (ex.custom ? " · custom" : "") + "</div>" +
+    exDemoHtml(ex) +
     '<div class="card"><div class="row"><span class="grow"><b>In My Exercises</b><br><span class="muted">Switch off to hide it from My Exercises. Your history stays.</span></span><button class="swbtn" data-act="myToggle" data-k="exercises" data-id="' + ex.id + '" aria-label="Show ' + esc(ex.name) + ' in My Exercises" aria-pressed="' + myOn("exercises", ex.id) + '">' + sw(myOn("exercises", ex.id)) + "</button></div></div>" +
     (kitFor(ex.id).length ? '<div class="row" style="margin-bottom:10px">' + kitTags(ex.id) + "</div>" : "") +
     '<div class="grid2">' + tiles.map((x) => '<div class="stat"><b>' + x[1] + '</b><span class="muted">' + x[0] + (x[2] ? " · " + fmtD(x[2]) : "") + "</span></div>").join("") + "</div>" +
@@ -3511,6 +3528,38 @@ function sExDetail() {
   h += '<div class="card"><div class="h3">History</div>' + (ss.length ? ss.slice().reverse().slice(0, 30).map((x) => '<div style="margin-bottom:8px"><b>' + fmtD(x.w.start) + '</b> <span class="muted">' + esc(x.w.name) + '</span><div class="muted" style="font-size:14px">' + x.sets.map((s) => esc(setTxt(s, ex.type))).join(" · ") + "</div></div>").join("") : '<div class="muted">Not logged yet.</div>') + "</div>";
   if (ex.custom) h += '<button class="btn block bad' + (armed("delex") ? " armed" : "") + '" data-act="delEx">' + (armed("delex") ? "Tap again to delete this exercise" : "Delete custom exercise") + "</button>";
   return h;
+}
+function exDemoHtml(ex) {
+  const src = exDemoSrc(ex.id);
+  if (!src) return "";
+  return '<div class="card ex-demo-card"><div class="h3">Demo</div>' +
+    '<button type="button" class="ex-demo-wrap" id="exDemoWrap" data-act="exDemoToggle" aria-label="Pause or play the demo clip">' +
+    '<video id="exDemo" class="ex-demo" src="' + esc(src) + '" autoplay muted loop playsinline webkit-playsinline preload="auto" disablepictureinpicture aria-label="Silent looping demo of ' + esc(ex.name) + '"></video>' +
+    '<div class="ex-demo-fallback" id="exDemoFallback" hidden>This demo clip could not be loaded.</div></button>' +
+    '<div class="muted ex-demo-note">Silent looping clip. Tap to pause or play.</div></div>';
+}
+function pauseExDemo() {
+  const v = document.getElementById("exDemo");
+  if (!v) return;
+  try { v.pause(); } catch (e) { /* ignore */ }
+}
+function startExDemo() {
+  const v = document.getElementById("exDemo");
+  if (!v) return;
+  v.muted = true;
+  v.defaultMuted = true;
+  v.playsInline = true;
+  v.setAttribute("playsinline", "");
+  v.setAttribute("webkit-playsinline", "");
+  const fail = () => {
+    const wrap = document.getElementById("exDemoWrap"), fb = document.getElementById("exDemoFallback");
+    if (wrap) wrap.classList.add("is-fallback");
+    if (fb) fb.hidden = false;
+    v.hidden = true;
+  };
+  v.onerror = fail;
+  const p = v.play();
+  if (p && p.catch) p.catch(() => { /* Autoplay can wait for a tap; the first frame still shows. */ });
 }
 
 
@@ -3746,10 +3795,21 @@ function render() {
 }
 function renderSheet() {
   const el = $("#sheet");
-  if (!ui.sheet) { el.hidden = true; return; }
+  if (!ui.sheet) { pauseExDemo(); el.hidden = true; return; }
   const inner = $("#sheetInner"), top = inner.scrollTop;
+  const prev = document.getElementById("exDemo");
+  const prevSrc = prev ? prev.getAttribute("src") : "";
+  const prevTime = prev ? prev.currentTime : 0;
+  const wasPaused = !!(prev && prev.paused && prev.currentTime > 0);
   inner.innerHTML = ui.sheet === "picker" ? sPicker() : ui.sheet === "builder" ? sBuilder() : ui.sheet === "tools" ? sTools() : ui.sheet === "srun" ? sSrRun() : ui.sheet === "stdetail" ? sStDetail() : ui.sheet === "sbuilder" ? sSrBuilder() : sExDetail();
   el.hidden = false; inner.scrollTop = top;
+  const next = document.getElementById("exDemo");
+  if (!next) return;
+  if (prevSrc && next.getAttribute("src") === prevSrc && prevTime) {
+    try { next.currentTime = prevTime; } catch (e) { /* ignore */ }
+  }
+  if (wasPaused && prevSrc === next.getAttribute("src")) next.pause();
+  else startExDemo();
 }
 async function showPersist() {
   const el = $("#persistInfo"); if (!el || !navigator.storage || !navigator.storage.persisted) return;
@@ -3885,6 +3945,11 @@ const A = {
   newExOpen: () => { const f = F("ex"); ui.newEx = { name: f.q || "", part: f.mu || "Other", type: "weight", cat: EX_CATS.includes(f.part) ? f.part : "" }; render(); },
   exDetail: (el) => { ui.exId = el.dataset.id; ui.metric = ""; ui.sheet = "exDetail"; render(); $("#sheetInner").scrollTop = 0; },
   metric: (el) => { ui.metric = el.dataset.v; renderSheet(); },
+  exDemoToggle: () => {
+    const v = document.getElementById("exDemo");
+    if (!v || v.hidden) return;
+    if (v.paused) startExDemo(); else v.pause();
+  },
   sheetClose: () => { closeSheet(); render(); },
   delEx: () => twoTap("delex", () => { const id = ui.exId; update((d) => { d.exercises = d.exercises.filter((x) => x.id !== id); }); closeSheet(); render(); }),
   /* first-run setup */
