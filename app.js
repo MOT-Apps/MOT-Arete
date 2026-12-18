@@ -7,6 +7,10 @@
      soon). Tiles are hideable. A small Switch control sits on the Me tile
      only when Shared device mode is on (off by default). Reminders sit
      below the tiles.
+   - v1.3.8: Stretching Library gains Athlean-X Daily 5 Exercises 31/05/26,
+     a five-minute floor routine with no kit, plus its five moves. The same
+     five are added to the Exercise Library under Mobility. New items start
+     switched off; nothing a profile already has is removed.
    - v1.3.7: Exercises splits into My Exercises and a shared Exercise Library
      (versioned with libV, new entries arrive on update and nothing a profile
      has is ever removed). Exercises carry a category, a muscle group and the
@@ -63,7 +67,7 @@
    ===================================================================== */
 "use strict";
 
-const APP_VERSION = "1.3.7";
+const APP_VERSION = "1.3.8";
 const KEY = "motarete.v1";
 const LEGACY_KEY = "motgym.v1";   // MOT Gym, copied in once on first launch
 const LEGACY_IDB = "motgym";
@@ -533,6 +537,11 @@ const EXLIB = [  // [name, category, muscle group, type (w weight, d duration, c
   ["Couch Stretch", "Mobility", "Legs", "d", ["eq-mat"]],
   ["Half-Kneeling Hip Flexor Stretch", "Mobility", "Legs", "d", ["eq-kneepad"]],
   ["Deep Squat Hold", "Mobility", "Legs", "d", []],
+  ["Hip Rotations (Deep Hip Flexion)", "Mobility", "Legs", "w", []],
+  ["QL Stretch", "Mobility", "Back", "w", []],
+  ["Squat Reach", "Mobility", "Back", "w", []],
+  ["Deep Squat with Hamstring Stretch", "Mobility", "Legs", "w", []],
+  ["Hip Flexor Stretch (Lunge Shift)", "Mobility", "Legs", "w", []],
   ["Cossack Squat", "Mobility", "Legs", "w", []],
   ["Hamstring Stretch (Strap)", "Mobility", "Legs", "d", ["eq-strap"]],
   ["Calf Stretch (Wall)", "Mobility", "Legs", "d", []],
@@ -1740,7 +1749,12 @@ const STRETCH_SEED = [
   ["calf-wall", "Calf wall stretch", "Legs", 40, true, [], "Hands on a wall, one foot back with the heel down and the leg straight. Lean in until the calf stretches."],
   ["forward-fold", "Standing forward fold", "Legs", 30, false, [], "Hinge from your hips with soft knees and let your upper body hang. Do not force it."],
   ["overhead-reach", "Overhead reach", "Full body", 20, false, [], "Stand tall, interlace your fingers and reach up as you breathe in. Lower slowly as you breathe out."],
-  ["belly-breathing", "Belly breathing (lying)", "Full body", 90, false, ["eq-mat"], "Lie on your back with a hand on your belly. Breathe slowly so the hand rises and falls, with a longer breath out than in."]
+  ["belly-breathing", "Belly breathing (lying)", "Full body", 90, false, ["eq-mat"], "Lie on your back with a hand on your belly. Breathe slowly so the hand rises and falls, with a longer breath out than in."],
+  ["hip-rotations", "Hip rotations (deep hip flexion)", "Hips", 40, true, [], "On the floor on your feet and hands, in a deep hip-flexed position. Spin your knees to one side and use the down hand, or the back of the elbow on the floor, to ease a little further into internal rotation. Spin the other way and use the inside of the elbow to ease into external rotation. Five slow reps each way. Stay comfortable and do not force it."],
+  ["ql-stretch", "QL stretch", "Back", 30, true, [], "From hands and feet, slide one leg back and drop that hip towards the floor, keeping the arm fairly straight. You should feel a gentle stretch along the side of the lower back. Five slow reps. Do not force it."],
+  ["squat-reach", "Squat reach", "Back", 30, true, [], "From a deep squat, brace one arm against the inside of that leg. Turn your chest open and reach the free arm up as high as is comfortable. Five slow reps. This opens the mid-back. Keep the neck easy and stop if it bothers you."],
+  ["deep-squat-hamstring", "Deep squat with hamstring stretch", "Legs", 50, false, [], "Sink into a deep squat with your arms out and your chest and head towards the floor, for the mid-back. Then bring your hands in and drive your knees back to stretch the hamstrings. Heels down if you can; if your calves are tight, let the heels rise and work the range over time. Five slow reps. Do not force it."],
+  ["hip-flexor-shift", "Hip flexor stretch (lunge shift)", "Hips", 30, true, [], "Step one leg forward. Lean your chest towards the front knee, then shift back and push the hips forward so the front of the back-leg hip lengthens. Five slow reps. Keep it gentle through the lower back."]
 ];
 /* [slug, name, notes, [[move slug, seconds override or 0]...]] */
 const STRETCH_ROUTINE_SEED = [
@@ -1751,7 +1765,9 @@ const STRETCH_ROUTINE_SEED = [
   ["desk-break", "Desk break", "Five minutes between jobs. No kit, no floor.",
     [["neck-side-tilt", 0], ["seated-twist", 0], ["doorway-chest", 0], ["wrist-flexor", 0], ["overhead-reach", 0]]],
   ["wind-down", "Wind-down", "Slow floor work before bed.",
-    [["childs-pose", 0], ["knee-rock", 0], ["lying-spinal-twist", 0], ["happy-baby", 0], ["belly-breathing", 0]]]
+    [["childs-pose", 0], ["knee-rock", 0], ["lying-spinal-twist", 0], ["happy-baby", 0], ["belly-breathing", 0]]],
+  ["athlean-x-daily-5", "Athlean-X Daily 5 Exercises 31/05/26", "Five minutes on the floor, no kit. Five slow reps each side (the deep squat is both legs together). Source: https://youtube.com/watch?v=qBpNeNljzM8 (ATHLEAN-X, 31/05/26).",
+    [["hip-rotations", 0], ["ql-stretch", 0], ["squat-reach", 0], ["deep-squat-hamstring", 0], ["hip-flexor-shift", 0]]]
 ];
 const stId = (slugName) => "st-" + slugName;
 const srId = (slugName) => "sr-" + slugName;
