@@ -3777,6 +3777,11 @@ function startOneDemo(v) {
   v.oncanplay = () => { if (!isDemoUserPaused(v)) tryPlayDemo(v); };
   v.onplay = () => { markDemoPausedUi(v, false); };
   v.onpause = () => {
+    if (v.id === "demoFsVid") {
+      if (!ui.demoFsOpen) { markDemoPausedUi(v, false); return; }
+      if (!v.ended) markDemoPausedUi(v, true);
+      return;
+    }
     if (ui.demoFsOpen && v.id === ui.demoFsVid) { markDemoPausedUi(v, false); return; }
     if (!v.ended) markDemoPausedUi(v, true);
   };
