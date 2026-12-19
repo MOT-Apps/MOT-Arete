@@ -9,9 +9,15 @@
      to update"; that message is SKIP_WAITING. Activate claims clients and
      deletes old caches.
    - Bump CACHE when files change so old caches are cleared. */
-const CACHE = "mot-arete-v1.3.8";
+const CACHE = "mot-arete-v1.3.9";
 const FILES = ["./", "./index.html", "./styles.css", "./quotes.js", "./app.js", "./manifest.json",
-  "./icons/icon-192.png", "./icons/icon-512.png", "./icons/icon-maskable-512.png", "./icons/apple-touch-icon.png", "./icons/favicon-32.png"];
+  "./icons/icon-192.png", "./icons/icon-512.png", "./icons/icon-maskable-512.png", "./icons/apple-touch-icon.png", "./icons/favicon-32.png",
+  "./assets/videos/x-deadlift-barbell.mp4", "./assets/videos/x-kettlebell-swing-two-hand.mp4",
+  "./assets/videos/x-overhead-squat-barbell.mp4", "./assets/videos/x-pistol-squat.mp4",
+  "./assets/videos/x-power-clean-barbell.mp4",
+  "./assets/videos/x-hip-rotations-deep-hip-flexion.mp4", "./assets/videos/x-ql-stretch.mp4",
+  "./assets/videos/x-squat-reach.mp4", "./assets/videos/x-deep-squat-with-hamstring-stretch.mp4",
+  "./assets/videos/x-hip-flexor-stretch-lunge-shift.mp4"];
 
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES)));
