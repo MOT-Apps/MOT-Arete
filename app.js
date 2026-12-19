@@ -7,6 +7,11 @@
      soon). Tiles are hideable. A small Switch control sits on the Me tile
      only when Shared device mode is on (off by default). Reminders sit
      below the tiles.
+   - v1.4.0: Live workout and stretch timers can play the same compact
+     looping demo, with hide/show. Rest between sets shows an "Up next"
+     preview. Demo coach is Tina (Female) or Karl (Male), default Tina.
+     Each move maps per coach; if Karl has no clip yet, Tina's clip plays
+     with a short note. The ten Tina files stay in assets/videos.
    - v1.3.9: Exercise and stretch detail can play a silent looping demo clip.
      Ten Tina demos: Kettlebell Swing (Two Hand), Pistol Squat, Deadlift
      (Barbell), Overhead Squat (Barbell), Power Clean (Barbell), and the
@@ -74,7 +79,7 @@
    ===================================================================== */
 "use strict";
 
-const APP_VERSION = "1.3.9";
+const APP_VERSION = "1.4.0";
 const KEY = "motarete.v1";
 const LEGACY_KEY = "motgym.v1";   // MOT Gym, copied in once on first launch
 const LEGACY_IDB = "motgym";
@@ -644,33 +649,73 @@ function seedExercises() {
 }
 const EXLIB_CAT = {}; // id -> category for the shipped library
 EXLIB.forEach(([name, cat]) => { EXLIB_CAT["x-" + slug(name)] = cat; });
-/* Silent looping demo clips, keyed by exercise or stretch id. Filename matches
-   the exercise-library id. To add a later batch: drop assets/videos/<id>.mp4
-   and add one row here. Moves with no row keep the usual detail sheet.
-   Athlean 5 stretch ids alias the same files as the Mobility library rows. */
+/* Silent looping demo clips, keyed by exercise or stretch id, then by coach.
+   Tina files stay at assets/videos/<id>.mp4 (unchanged). Add a Karl clip later
+   by dropping assets/videos/karl/<id>.mp4 and setting karl on that row.
+   Athlean 5 stretch ids alias the same files as the Mobility library rows.
+   Moves with no row keep the usual detail sheet. */
+const DEMO_COACHES = [
+  { id: "karl", label: "Karl (Male)", short: "Karl" },
+  { id: "tina", label: "Tina (Female)", short: "Tina" }
+];
+const tinaClip = (file) => ({ tina: file });
 const EX_DEMO = {
-  "x-deadlift-barbell": "x-deadlift-barbell.mp4",
-  "x-kettlebell-swing-two-hand": "x-kettlebell-swing-two-hand.mp4",
-  "x-overhead-squat-barbell": "x-overhead-squat-barbell.mp4",
-  "x-pistol-squat": "x-pistol-squat.mp4",
-  "x-power-clean-barbell": "x-power-clean-barbell.mp4",
-  "x-hip-rotations-deep-hip-flexion": "x-hip-rotations-deep-hip-flexion.mp4",
-  "x-ql-stretch": "x-ql-stretch.mp4",
-  "x-squat-reach": "x-squat-reach.mp4",
-  "x-deep-squat-with-hamstring-stretch": "x-deep-squat-with-hamstring-stretch.mp4",
-  "x-hip-flexor-stretch-lunge-shift": "x-hip-flexor-stretch-lunge-shift.mp4",
-  "st-hip-rotations": "x-hip-rotations-deep-hip-flexion.mp4",
-  "st-ql-stretch": "x-ql-stretch.mp4",
-  "st-squat-reach": "x-squat-reach.mp4",
-  "st-deep-squat-hamstring": "x-deep-squat-with-hamstring-stretch.mp4",
-  "st-hip-flexor-shift": "x-hip-flexor-stretch-lunge-shift.mp4"
+  "x-deadlift-barbell": tinaClip("x-deadlift-barbell.mp4"),
+  "x-kettlebell-swing-two-hand": tinaClip("x-kettlebell-swing-two-hand.mp4"),
+  "x-overhead-squat-barbell": tinaClip("x-overhead-squat-barbell.mp4"),
+  "x-pistol-squat": tinaClip("x-pistol-squat.mp4"),
+  "x-power-clean-barbell": tinaClip("x-power-clean-barbell.mp4"),
+  "x-hip-rotations-deep-hip-flexion": tinaClip("x-hip-rotations-deep-hip-flexion.mp4"),
+  "x-ql-stretch": tinaClip("x-ql-stretch.mp4"),
+  "x-squat-reach": tinaClip("x-squat-reach.mp4"),
+  "x-deep-squat-with-hamstring-stretch": tinaClip("x-deep-squat-with-hamstring-stretch.mp4"),
+  "x-hip-flexor-stretch-lunge-shift": tinaClip("x-hip-flexor-stretch-lunge-shift.mp4"),
+  "st-hip-rotations": tinaClip("x-hip-rotations-deep-hip-flexion.mp4"),
+  "st-ql-stretch": tinaClip("x-ql-stretch.mp4"),
+  "st-squat-reach": tinaClip("x-squat-reach.mp4"),
+  "st-deep-squat-hamstring": tinaClip("x-deep-squat-with-hamstring-stretch.mp4"),
+  "st-hip-flexor-shift": tinaClip("x-hip-flexor-stretch-lunge-shift.mp4")
 };
-const exDemoSrc = (id) => { const file = EX_DEMO[id]; return file ? "assets/videos/" + file : ""; };
+function demoCoach() {
+  return (db && db.settings && db.settings.demoCoach === "karl") ? "karl" : "tina";
+}
+function demoClipFile(row, coach) {
+  if (!row) return "";
+  if (typeof row === "string") return coach === "tina" ? row : "";
+  return row[coach] || "";
+}
+/* Resolve the clip for the chosen coach. Karl falls back to Tina when his
+   clip is not in yet, so the card never goes blank. */
+function exDemoInfo(id) {
+  const row = EX_DEMO[id];
+  if (!row) return null;
+  const want = demoCoach();
+  const own = demoClipFile(row, want);
+  if (own) return { src: "assets/videos/" + own, fallback: false, coach: want, want: want };
+  if (want === "karl") {
+    const tina = demoClipFile(row, "tina");
+    if (tina) return { src: "assets/videos/" + tina, fallback: true, coach: "tina", want: "karl" };
+  }
+  return null;
+}
+const exDemoSrc = (id) => { const info = exDemoInfo(id); return info ? info.src : ""; };
+function demoCoachPickerHtml(mode) {
+  const cur = demoCoach();
+  const inline = mode === "inline";
+  const stack = mode === "stack";
+  const compact = mode === true || mode === "compact" || inline || stack;
+  return '<div class="seg demo-coach-seg' + (stack ? " stack" : inline ? " inline" : compact ? " compact" : "") + '" role="group" aria-label="Demo coach">' +
+    DEMO_COACHES.map((c) => '<button type="button" class="' + (cur === c.id ? "on" : "") + '" data-act="demoCoach" data-v="' + c.id + '" aria-pressed="' + (cur === c.id) + '" aria-label="' + c.label + '">' + (compact ? c.short : c.label) + "</button>").join("") +
+    "</div>";
+}
+function demoFallbackNote(info) {
+  return info && info.fallback ? '<div class="demo-fallback-note">Showing Tina (Karl clip coming soon)</div>' : "";
+}
 function defaults() {
   const o = { app: "MOT Arete", format: "jkm-gymlog", schema: 1, units: { weight: "kg", distance: "km", length: "cm" },
     settings: { rest: 150, sound: true, vibrate: true, theme: "dark", awake: true, rpe: false, blockStart: "", deloadEvery: 6, lastBackup: null, bar: 20,
       displayName: "", z2lo: 115, z2hi: 128, z2target: 210, stoic: true, setupDone: false, progLoaded: false,
-      features: defaultFeatures(), installNudgeDismissed: false, backupNudgeDismissed: false, libV: 6 },
+      features: defaultFeatures(), installNudgeDismissed: false, backupNudgeDismissed: false, libV: 6, demoCoach: "tina" },
     profile: defaultProfile(),
     exercises: seedExercises(), workouts: [], templates: [], body: [], bp: [], kit: seedKit(),
     stretches: seedStretches(), stretchRoutines: seedStretchRoutines(), stretchLog: [], breathLog: [],
@@ -695,6 +740,7 @@ function migrate(j) {
   if (j.settings.stoic === false) j.settings.features.stoic = false;
   if (j.settings.installNudgeDismissed == null) j.settings.installNudgeDismissed = false;
   if (j.settings.backupNudgeDismissed == null) j.settings.backupNudgeDismissed = false;
+  if (j.settings.demoCoach !== "karl") j.settings.demoCoach = "tina";
   if (j.workouts.length || j.templates.length || (j.bp && j.bp.length) || j.settings.setupDone) j.settings.setupDone = true;
   const have = new Set(j.exercises.map((e) => e.id));
   const haveName = new Set(j.exercises.map((e) => String(e.name || "").trim().toLowerCase()));
@@ -1332,6 +1378,7 @@ function vProfile() {
     '<div class="reason">So Stats and, later, other sections can follow what you are aiming for. You can skip this.</div>';
   if (bmi) h += '<div class="muted" style="margin-top:10px">BMI from the height and weight you entered: <b>' + bmi + "</b>. This is only a rough figure from those two numbers.</div>";
   h += "</div>";
+  h += vDemoCoachCard();
   h += vMedication();
   if (hint) {
     h += '<div class="card"><div class="h3">Zone 2 hint</div><div>Based on ' + esc(hint.method) + ", a typical Zone 2 range is <b>" + hint.lo + "–" + hint.hi + " bpm</b> (estimated maximum " + hint.hrMax + " bpm). The talk test still decides Zone 2: you should be able to speak in full sentences.</div>" +
@@ -1354,6 +1401,7 @@ function vSettingsHome() {
     '<button class="btn block left" data-act="switchProfile"><span class="grow">Switch profile</span><span>›</span></button>' +
     '<button class="btn block left" data-act="logOut"><span class="grow">Log out of this profile</span><span>›</span></button>' +
     '<div class="muted">Switch keeps this profile ready if “Stay on this profile” is on. Log out always shows the profile list next time.</div></div>';
+  h += vDemoCoachCard();
   h += '<div class="card"><button class="btn block left" data-act="setPage" data-v="details"><span class="grow">My Details</span><span>›</span></button>' +
     '<button class="btn block left" data-act="setPage" data-v="account"><span class="grow">Account</span><span>›</span></button>' +
     '<button class="btn block left" data-act="setPage" data-v="features"><span class="grow">Features</span><span>›</span></button></div>';
@@ -1424,6 +1472,12 @@ function vFeatures() {
     h += "</div>";
   });
   return h;
+}
+
+function vDemoCoachCard() {
+  return '<div class="card"><div class="h3">Demo coach</div>' +
+    '<div class="muted" style="margin-bottom:8px">Choose who demonstrates the moves. Tina is the default. If Karl is selected and his clip is not ready yet, Tina’s clip plays instead.</div>' +
+    demoCoachPickerHtml(false) + "</div>";
 }
 
 function vSettings() {
@@ -2125,8 +2179,8 @@ const fmtMin = (s) => (s < 90 ? s + " s" : Math.round(s / 60) + " min");
 function srSteps(r) {
   const steps = [];
   r.items.forEach((it) => { const m = stOf(it.st), s = it.secs || m.secs;
-    if (m.each) { steps.push({ name: m.name, side: "Left side", secs: s, cue: m.cue }); steps.push({ name: m.name, side: "Right side", secs: s, cue: m.cue }); }
-    else steps.push({ name: m.name, side: "", secs: s, cue: m.cue }); });
+    if (m.each) { steps.push({ id: m.id, name: m.name, side: "Left side", secs: s, cue: m.cue }); steps.push({ id: m.id, name: m.name, side: "Right side", secs: s, cue: m.cue }); }
+    else steps.push({ id: m.id, name: m.name, side: "", secs: s, cue: m.cue }); });
   return steps;
 }
 function stMoveMatches(m, f) {
@@ -2228,9 +2282,12 @@ function sSrRun() {
   const r = ui.sr, st = r.steps[r.i];
   if (r.done) return '<div class="sheet-head"><button class="btn sm" data-act="srClose">✕</button><h2>' + esc(r.name) + '</h2></div><div class="card" style="text-align:center"><div class="h3">Done</div><div class="muted">' + r.steps.length + " step" + (r.steps.length === 1 ? "" : "s") + " · " + fmtMin(Math.round(r.elapsed)) + " logged.</div></div><button class=\"btn pri big block\" data-act=\"srClose\">Close</button>";
   const nxt = r.steps[r.i + 1];
+  const clockTxt = clock(Math.ceil(r.left));
+  const demo = liveDemoHtml(st, { compact: true, stretch: true, clock: clockTxt });
+  const clockHtml = '<div class="srclock" id="srClock">' + clockTxt + "</div>";
   return '<div class="sheet-head"><button class="btn sm" data-act="srClose">✕</button><h2>' + esc(r.name) + '</h2></div>' +
     '<div class="muted" style="text-align:center">Step ' + (r.i + 1) + " of " + r.steps.length + '</div>' +
-    '<div class="srclock" id="srClock">' + clock(Math.ceil(r.left)) + '</div>' +
+    (demo || clockHtml) +
     '<div class="srbar"><div id="srFill"></div></div>' +
     '<div class="card" style="text-align:center"><div class="h3">' + esc(st.name) + (st.side ? " · " + st.side : "") + '</div><div>' + esc(st.cue || "") + "</div></div>" +
     '<div class="row"><button class="btn grow" data-act="srPrev"' + (r.i ? "" : " disabled") + '>‹ Back</button><button class="btn pri grow" data-act="srPause">' + (r.paused ? "Resume" : "Pause") + '</button><button class="btn grow" data-act="srNext">Skip ›</button></div>' +
@@ -2662,7 +2719,8 @@ const ui = {
   setPage: null,
   picker: {},
   secForm: {},
-  eqSeg: "my", rtSeg: "my", stSeg: "my", slKind: "routines", br: null, sr: null, sb: null, newSt: null, stId: null, eqOpen: {}, eqAdd: {}
+  eqSeg: "my", rtSeg: "my", stSeg: "my", slKind: "routines", br: null, sr: null, sb: null, newSt: null, stId: null, eqOpen: {}, eqAdd: {},
+  liveDemoHidden: false
 };
 ui.rest = null;
 
@@ -2748,7 +2806,11 @@ async function syncWakeLock() {
 
 /* ---------------- rest timer ---------------- */
 function startRest(sec) { ui.rest = { end: Date.now() + sec * 1000, total: sec }; localStorage.setItem(restKey(), JSON.stringify(ui.rest)); paintTimers(); }
-function stopRest() { ui.rest = null; localStorage.removeItem(restKey()); paintTimers(); }
+function stopRest() {
+  const was = !!ui.rest;
+  ui.rest = null; localStorage.removeItem(restKey()); paintTimers();
+  if (was && ui.sec === "workout" && db && db.active && !ui.sheet) render();
+}
 /* Called twice a second: updates only the clocks, not the whole page.
    During a workout the rest bar is always on screen: counting down, or
    showing the next rest with a Start button. */
@@ -2769,6 +2831,7 @@ function paintTimers() {
     $("#restFill").style.width = "0%"; skip.textContent = "Start";
   } else { bar.hidden = true; document.body.classList.remove("resting"); }
   $("#topRight").textContent = db.active ? clock((Date.now() - db.active.start) / 1000) : "";
+  paintRestDemo();
 }
 
 /* ---------------- workout actions ---------------- */
@@ -3277,6 +3340,7 @@ function vWorkout() {
     (dl && dl.isDeload ? '<div style="margin-top:6px;color:var(--warn);font-weight:800">Deload week: half the sets, no failure.</div>' : "") +
     '<input class="f" style="margin-top:8px;font-size:15px;min-height:44px" data-in="wnotes" placeholder="Workout notes (optional)" value="' + esc(a.notes) + '"></div>';
   h += readinessHRCard(a);
+  if (!ui.rest) h += liveDemoHtml(currentWorkoutMove(), { compact: true });
   a.exercises.forEach((we, i) => { h += exerciseCard(we, i, a, letters); });
   h += '<button class="btn pri big block" data-act="addEx">+ Add exercises</button>' +
     '<button class="btn bad block' + (armed("cancelw") ? " armed" : "") + '" data-act="cancelW">' + (armed("cancelw") ? "Tap again to discard this workout" : "Cancel workout") + "</button>";
@@ -3543,30 +3607,87 @@ function sExDetail() {
   if (ex.custom) h += '<button class="btn block bad' + (armed("delex") ? " armed" : "") + '" data-act="delEx">' + (armed("delex") ? "Tap again to delete this exercise" : "Delete custom exercise") + "</button>";
   return h;
 }
+function currentWorkoutMove() {
+  const a = db && db.active;
+  if (!a) return null;
+  for (let i = 0; i < a.exercises.length; i++) {
+    if (a.exercises[i].sets.some((s) => !s.done)) return exOf(a.exercises[i].exId);
+  }
+  return a.exercises.length ? exOf(a.exercises[a.exercises.length - 1].exId) : null;
+}
+function nextWorkoutMove() {
+  return currentWorkoutMove();
+}
+function demoVideoHtml(id, src, name, wrapClass) {
+  return '<button type="button" class="ex-demo-wrap' + (wrapClass ? " " + wrapClass : "") + '" data-act="exDemoToggle" data-vid="' + id + '" aria-label="Pause or play the demo clip">' +
+    '<video id="' + id + '" class="ex-demo" src="' + esc(src) + '" autoplay muted loop playsinline webkit-playsinline preload="auto" disablepictureinpicture aria-label="Silent looping demo of ' + esc(name) + '"></video>' +
+    '<div class="ex-demo-fallback" hidden>This demo clip could not be loaded.</div></button>';
+}
+function liveDemoHtml(move, opts) {
+  if (!move) return "";
+  const info = exDemoInfo(move.id);
+  if (!info) return "";
+  const hidden = !!ui.liveDemoHidden;
+  const upNext = !!(opts && opts.upNext);
+  const stretch = !!(opts && opts.stretch);
+  if (stretch && hidden) {
+    return '<div class="srclock" id="srClock">' + esc((opts && opts.clock) || "") + "</div>" +
+      '<div class="sr-demo-show"><button type="button" class="btn sm live-demo-hide" data-act="liveDemoToggle">Show demo</button></div>';
+  }
+  if (stretch) {
+    return '<div class="card live-demo-card stretch-demo">' +
+      '<div class="stretch-demo-side">' +
+        '<div class="stretch-demo-controls">' +
+          '<div class="stretch-demo-lab">Demo</div>' +
+          demoCoachPickerHtml("stack") +
+          '<button type="button" class="btn sm live-demo-hide stretch-demo-hide" data-act="liveDemoToggle">Hide demo</button>' +
+          demoFallbackNote(info) +
+        "</div>" +
+        '<div class="stretch-clock-box"><div class="srclock" id="srClock">' + esc((opts && opts.clock) || "") + "</div></div>" +
+      "</div>" +
+      '<div class="stretch-demo-video">' + demoVideoHtml("liveDemo", info.src, move.name, "live-demo-wrap") + "</div>" +
+    "</div>";
+  }
+  if (hidden) {
+    return '<div class="card live-demo-card is-hidden' + (upNext ? " up-next-demo" : "") + '">' +
+      '<div class="live-demo-head"><div class="live-demo-label">' + (upNext ? "Up next" : "Demo") + "</div>" +
+      '<button type="button" class="btn sm live-demo-hide" data-act="liveDemoToggle">Show demo</button></div></div>';
+  }
+  return '<div class="card live-demo-card two-col' + (upNext ? " up-next-demo" : "") + '">' +
+    '<div class="stretch-demo-side">' +
+      '<div class="stretch-demo-controls">' +
+        '<div class="stretch-demo-lab">' + (upNext ? "Up next" : "Demo") + "</div>" +
+        '<div class="live-demo-move">' + esc(move.name) + "</div>" +
+        demoCoachPickerHtml("stack") +
+        '<button type="button" class="btn sm live-demo-hide stretch-demo-hide" data-act="liveDemoToggle">Hide demo</button>' +
+        demoFallbackNote(info) +
+      "</div>" +
+    "</div>" +
+    '<div class="stretch-demo-video">' + demoVideoHtml(upNext ? "restDemoVid" : "liveDemo", info.src, move.name, "live-demo-wrap") + "</div>" +
+  "</div>";
+}
 function exDemoHtml(ex) {
-  const src = exDemoSrc(ex.id);
-  if (!src) return "";
+  const info = exDemoInfo(ex.id);
+  if (!info) return "";
   return '<div class="card ex-demo-card"><div class="h3">Demo</div>' +
-    '<button type="button" class="ex-demo-wrap" id="exDemoWrap" data-act="exDemoToggle" aria-label="Pause or play the demo clip">' +
-    '<video id="exDemo" class="ex-demo" src="' + esc(src) + '" autoplay muted loop playsinline webkit-playsinline preload="auto" disablepictureinpicture aria-label="Silent looping demo of ' + esc(ex.name) + '"></video>' +
-    '<div class="ex-demo-fallback" id="exDemoFallback" hidden>This demo clip could not be loaded.</div></button>' +
+    demoCoachPickerHtml(true) +
+    demoVideoHtml("exDemo", info.src, ex.name, "") +
+    demoFallbackNote(info) +
     '<div class="muted ex-demo-note">Silent looping clip. Tap to pause or play.</div></div>';
 }
 function pauseExDemo() {
-  const v = document.getElementById("exDemo");
-  if (!v) return;
-  try { v.pause(); } catch (e) { /* ignore */ }
+  document.querySelectorAll("video.ex-demo").forEach((v) => { try { v.pause(); } catch (e) { /* ignore */ } });
 }
-function startExDemo() {
-  const v = document.getElementById("exDemo");
-  if (!v) return;
+function startOneDemo(v) {
+  if (!v || v.hidden) return;
   v.muted = true;
   v.defaultMuted = true;
   v.playsInline = true;
   v.setAttribute("playsinline", "");
   v.setAttribute("webkit-playsinline", "");
+  const wrap = v.closest(".ex-demo-wrap");
+  const fb = wrap && wrap.querySelector(".ex-demo-fallback");
   const fail = () => {
-    const wrap = document.getElementById("exDemoWrap"), fb = document.getElementById("exDemoFallback");
     if (wrap) wrap.classList.add("is-fallback");
     if (fb) fb.hidden = false;
     v.hidden = true;
@@ -3574,6 +3695,53 @@ function startExDemo() {
   v.onerror = fail;
   const p = v.play();
   if (p && p.catch) p.catch(() => { /* Autoplay can wait for a tap; the first frame still shows. */ });
+}
+function startExDemo() {
+  document.querySelectorAll("video.ex-demo").forEach(startOneDemo);
+}
+function captureDemoVideos() {
+  return Array.from(document.querySelectorAll("video.ex-demo")).map((v) => ({
+    id: v.id, src: v.getAttribute("src") || "", time: v.currentTime || 0, paused: !!(v.paused && v.currentTime > 0)
+  }));
+}
+function restoreDemoVideos(prev) {
+  const bag = {};
+  (prev || []).forEach((x) => { if (x.id) bag[x.id] = x; });
+  document.querySelectorAll("video.ex-demo").forEach((v) => {
+    const old = bag[v.id];
+    if (old && old.src && old.src === v.getAttribute("src") && old.time) {
+      try { v.currentTime = old.time; } catch (e) { /* ignore */ }
+    }
+    if (old && old.paused && old.src === v.getAttribute("src")) v.pause();
+    else startOneDemo(v);
+  });
+}
+let restDemoKey = "";
+function paintRestDemo() {
+  const el = document.getElementById("restDemo");
+  if (!el) return;
+  const show = !!(ui.rest && ui.sec === "workout" && db && db.active && db.settings && db.settings.setupDone);
+  const move = show ? nextWorkoutMove() : null;
+  const info = move ? exDemoInfo(move.id) : null;
+  if (!info) {
+    if (!el.hidden) { pauseNamedDemo("restDemoVid"); el.hidden = true; el.innerHTML = ""; restDemoKey = ""; }
+    document.body.classList.remove("rest-demo", "rest-demo-hidden");
+    return;
+  }
+  const hidden = !!ui.liveDemoHidden;
+  const key = [move.id, info.src, demoCoach(), hidden ? "1" : "0"].join("|");
+  document.body.classList.add("rest-demo");
+  document.body.classList.toggle("rest-demo-hidden", hidden);
+  el.hidden = false;
+  if (key === restDemoKey && el.innerHTML) return;
+  restDemoKey = key;
+  el.innerHTML = liveDemoHtml(move, { compact: true, upNext: true });
+  if (!hidden) startOneDemo(document.getElementById("restDemoVid"));
+}
+function pauseNamedDemo(id) {
+  const v = document.getElementById(id);
+  if (!v) return;
+  try { v.pause(); } catch (e) { /* ignore */ }
 }
 
 
@@ -3803,27 +3971,20 @@ function render() {
   else { title = (secOf(sec) || { name: "MOT Arete" }).name; v = () => vSoon(sec); }
   $("#title").textContent = title;
   document.querySelectorAll("#tabs button").forEach((b) => { b.classList.toggle("on", b.dataset.tab === ui.tab); b.classList.toggle("live", b.dataset.tab === "workout" && !!db.active); });
+  const prevDemos = captureDemoVideos();
   $("#view").innerHTML = v();
   if (sec === "settings") showPersist();
   renderSheet(); paintTimers(); paintHR();
+  restoreDemoVideos(prevDemos);
 }
 function renderSheet() {
   const el = $("#sheet");
-  if (!ui.sheet) { pauseExDemo(); el.hidden = true; return; }
+  if (!ui.sheet) { pauseNamedDemo("exDemo"); pauseNamedDemo("liveDemo"); el.hidden = true; return; }
   const inner = $("#sheetInner"), top = inner.scrollTop;
-  const prev = document.getElementById("exDemo");
-  const prevSrc = prev ? prev.getAttribute("src") : "";
-  const prevTime = prev ? prev.currentTime : 0;
-  const wasPaused = !!(prev && prev.paused && prev.currentTime > 0);
+  const prevDemos = captureDemoVideos();
   inner.innerHTML = ui.sheet === "picker" ? sPicker() : ui.sheet === "builder" ? sBuilder() : ui.sheet === "tools" ? sTools() : ui.sheet === "srun" ? sSrRun() : ui.sheet === "stdetail" ? sStDetail() : ui.sheet === "sbuilder" ? sSrBuilder() : sExDetail();
   el.hidden = false; inner.scrollTop = top;
-  const next = document.getElementById("exDemo");
-  if (!next) return;
-  if (prevSrc && next.getAttribute("src") === prevSrc && prevTime) {
-    try { next.currentTime = prevTime; } catch (e) { /* ignore */ }
-  }
-  if (wasPaused && prevSrc === next.getAttribute("src")) next.pause();
-  else startExDemo();
+  restoreDemoVideos(prevDemos);
 }
 async function showPersist() {
   const el = $("#persistInfo"); if (!el || !navigator.storage || !navigator.storage.persisted) return;
@@ -3959,10 +4120,26 @@ const A = {
   newExOpen: () => { const f = F("ex"); ui.newEx = { name: f.q || "", part: f.mu || "Other", type: "weight", cat: EX_CATS.includes(f.part) ? f.part : "" }; render(); },
   exDetail: (el) => { ui.exId = el.dataset.id; ui.metric = ""; ui.sheet = "exDetail"; render(); $("#sheetInner").scrollTop = 0; },
   metric: (el) => { ui.metric = el.dataset.v; renderSheet(); },
-  exDemoToggle: () => {
-    const v = document.getElementById("exDemo");
+  exDemoToggle: (el) => {
+    const id = (el && el.dataset && el.dataset.vid) || "exDemo";
+    const v = document.getElementById(id);
     if (!v || v.hidden) return;
-    if (v.paused) startExDemo(); else v.pause();
+    if (v.paused) startOneDemo(v); else v.pause();
+  },
+  liveDemoToggle: () => {
+    ui.liveDemoHidden = !ui.liveDemoHidden;
+    restDemoKey = "";
+    if (ui.sheet === "srun") renderSheet();
+    else render();
+    paintRestDemo();
+  },
+  demoCoach: (el) => {
+    const v = el.dataset.v === "karl" ? "karl" : "tina";
+    update((d) => { d.settings.demoCoach = v; });
+    restDemoKey = "";
+    if (ui.sheet) renderSheet();
+    else render();
+    paintRestDemo();
   },
   sheetClose: () => { closeSheet(); render(); },
   delEx: () => twoTap("delex", () => { const id = ui.exId; update((d) => { d.exercises = d.exercises.filter((x) => x.id !== id); }); closeSheet(); render(); }),
