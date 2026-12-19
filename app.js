@@ -3623,17 +3623,11 @@ function demoVideoHtml(id, src, name, wrapClass) {
     '<video id="' + id + '" class="ex-demo" src="' + esc(src) + '" autoplay muted loop playsinline webkit-playsinline preload="auto" disablepictureinpicture aria-label="Silent looping demo of ' + esc(name) + '"></video>' +
     '<div class="ex-demo-fallback" hidden>This demo clip could not be loaded.</div></button>';
 }
-function liveDemoHeadHtml(labelHtml, hidden) {
-  return '<div class="live-demo-head">' + labelHtml +
-    (hidden ? "" : demoCoachPickerHtml("inline")) +
-    '<button type="button" class="btn sm live-demo-hide" data-act="liveDemoToggle">' + (hidden ? "Show demo" : "Hide") + "</button></div>";
-}
 function liveDemoHtml(move, opts) {
   if (!move) return "";
   const info = exDemoInfo(move.id);
   if (!info) return "";
   const hidden = !!ui.liveDemoHidden;
-  const compact = !!(opts && opts.compact);
   const upNext = !!(opts && opts.upNext);
   const stretch = !!(opts && opts.stretch);
   if (stretch && hidden) {
@@ -3654,14 +3648,23 @@ function liveDemoHtml(move, opts) {
       '<div class="stretch-demo-video">' + demoVideoHtml("liveDemo", info.src, move.name, "live-demo-wrap") + "</div>" +
     "</div>";
   }
-  const title = upNext ? "Up next: " + esc(move.name) : "Demo";
-  let h = '<div class="card live-demo-card' + (hidden ? " is-hidden" : "") + (upNext ? " up-next-demo" : "") + '">';
-  h += liveDemoHeadHtml('<div class="live-demo-label">' + title + "</div>", hidden);
-  if (!hidden) {
-    h += '<div class="live-demo-body">' + demoVideoHtml(upNext ? "restDemoVid" : "liveDemo", info.src, move.name, compact ? "live-demo-wrap" : "") + "</div>";
-    h += demoFallbackNote(info);
+  if (hidden) {
+    return '<div class="card live-demo-card is-hidden' + (upNext ? " up-next-demo" : "") + '">' +
+      '<div class="live-demo-head"><div class="live-demo-label">' + (upNext ? "Up next" : "Demo") + "</div>" +
+      '<button type="button" class="btn sm live-demo-hide" data-act="liveDemoToggle">Show demo</button></div></div>';
   }
-  return h + "</div>";
+  return '<div class="card live-demo-card two-col' + (upNext ? " up-next-demo" : "") + '">' +
+    '<div class="stretch-demo-side">' +
+      '<div class="stretch-demo-controls">' +
+        '<div class="stretch-demo-lab">' + (upNext ? "Up next" : "Demo") + "</div>" +
+        '<div class="live-demo-move">' + esc(move.name) + "</div>" +
+        demoCoachPickerHtml("stack") +
+        '<button type="button" class="btn sm live-demo-hide stretch-demo-hide" data-act="liveDemoToggle">Hide demo</button>' +
+        demoFallbackNote(info) +
+      "</div>" +
+    "</div>" +
+    '<div class="stretch-demo-video">' + demoVideoHtml(upNext ? "restDemoVid" : "liveDemo", info.src, move.name, "live-demo-wrap") + "</div>" +
+  "</div>";
 }
 function exDemoHtml(ex) {
   const info = exDemoInfo(ex.id);
