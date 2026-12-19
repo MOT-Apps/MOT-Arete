@@ -655,8 +655,8 @@ EXLIB.forEach(([name, cat]) => { EXLIB_CAT["x-" + slug(name)] = cat; });
    Athlean 5 stretch ids alias the same files as the Mobility library rows.
    Moves with no row keep the usual detail sheet. */
 const DEMO_COACHES = [
-  { id: "tina", label: "Tina (Female)", short: "Tina" },
-  { id: "karl", label: "Karl (Male)", short: "Karl" }
+  { id: "karl", label: "Karl (Male)", short: "Karl" },
+  { id: "tina", label: "Tina (Female)", short: "Tina" }
 ];
 const tinaClip = (file) => ({ tina: file });
 const EX_DEMO = {
@@ -702,8 +702,9 @@ const exDemoSrc = (id) => { const info = exDemoInfo(id); return info ? info.src 
 function demoCoachPickerHtml(mode) {
   const cur = demoCoach();
   const inline = mode === "inline";
-  const compact = mode === true || mode === "compact" || inline;
-  return '<div class="seg demo-coach-seg' + (inline ? " inline" : compact ? " compact" : "") + '" role="group" aria-label="Demo coach">' +
+  const stack = mode === "stack";
+  const compact = mode === true || mode === "compact" || inline || stack;
+  return '<div class="seg demo-coach-seg' + (stack ? " stack" : inline ? " inline" : compact ? " compact" : "") + '" role="group" aria-label="Demo coach">' +
     DEMO_COACHES.map((c) => '<button type="button" class="' + (cur === c.id ? "on" : "") + '" data-act="demoCoach" data-v="' + c.id + '" aria-pressed="' + (cur === c.id) + '" aria-label="' + c.label + '">' + (compact ? c.short : c.label) + "</button>").join("") +
     "</div>";
 }
@@ -3644,7 +3645,7 @@ function liveDemoHtml(move, opts) {
       '<div class="stretch-demo-side">' +
         '<div class="stretch-demo-controls">' +
           '<div class="stretch-demo-lab">Demo</div>' +
-          demoCoachPickerHtml("inline") +
+          demoCoachPickerHtml("stack") +
           '<button type="button" class="btn sm live-demo-hide stretch-demo-hide" data-act="liveDemoToggle">Hide demo</button>' +
           demoFallbackNote(info) +
         "</div>" +
