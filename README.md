@@ -1,6 +1,6 @@
 # MOT Arete
 
-MOT Arete is an all-in-one health app that runs in your phone's or computer's web browser and works offline once it has loaded. Arete is the Greek word for excellence. Version 1.4.0.
+MOT Arete is an all-in-one health app that runs in your phone's or computer's web browser and works offline once it has loaded. Arete is the Greek word for excellence. Version 1.4.1.
 
 ## What's in it
 - **Splash and welcome**: a short Arete / by MOT opening, then **Welcome to Arete – Your All-In-One Health App** with First name, Last name and a masked six-digit PIN (placeholders only), or straight to the saved profile's home if you ticked “Stay on this profile”.
@@ -36,6 +36,9 @@ There is no account and no sign-in. Several people can use Arete on the same dev
 Under **Settings › Account** you can change the PIN, reset it, and set the **device admin PIN**. A PIN you choose is stored only as a salted SHA-256 hash on this device; the digits are never saved. **Reset PIN** sets it back to the date of birth (ddmmyy) and needs the admin PIN to have been set first, and the date of birth to be known. The admin PIN is also stored only as a salted hash. Reset by email is not available in this build, because it would need a server.
 
 If an earlier single-user copy of the app (`motarete.v1`) is found, the welcome screen says “Found your earlier workouts — they’ll be added to this profile”, and they are added to the first profile you create. If you used MOT Gym before, the app can copy that data in the same way, but only when both apps are opened in the same browser on the same site. On different sites, export a backup from MOT Gym and import that file into your profile.
+
+## Updating from 1.4.0
+A 1.4.0 profile opens with everything it had. Demo clips still loop silently on Exercise Detail, the stretch timer, Workout in progress, and Rest **Up next**. Tap the clip to pause; a small play badge appears in the centre; tap again to resume. A small expand button in the corner of the clip opens a full-screen view. The **X** closes that view and leaves the stretch timer, workout timer, rest timer and set progress as they were. Switching coach or moving to the next exercise starts the new clip playing. Nothing you already have is removed.
 
 ## Updating from 1.3.9
 A 1.3.9 profile opens with everything it had. Demo coach starts as **Tina (Female)**; you can switch to **Karl (Male)** under **Me › Profile**, **Settings**, or the compact switch on a demo card. Karl clips are not in this release yet: if you pick Karl, Tina’s clip plays and a short note says **Showing Tina (Karl clip coming soon)**. During a workout or stretch timer, a compact looping demo can sit with the countdown when that move has a clip; **Hide demo** tucks it away without stopping the timer. After you tick a set, rest can show an **Up next** preview of the coming move. The ten Tina files in `assets/videos/` are unchanged. Nothing you already have is removed.
@@ -93,7 +96,7 @@ The backup is a plain `.json` file in the `jkm-gymlog` format, which is also how
 - **Mac**: in Safari choose File, then **Add to Dock**.
 
 ## For whoever hosts it
-It is plain HTML, CSS and JavaScript with no build step. Upload the folder contents as they are to any static HTTPS host, in a sub-folder such as `/mot-arete/` (all paths are relative). Files: `index.html`, `styles.css`, `app.js`, `quotes.js`, `sw.js`, `manifest.json`, `icons/`, `assets/videos/`. When you change a file, change the cache name (`mot-arete-v1.4.0`) in `sw.js` so devices pick up the update. The icons are plain PNGs; the script that drew them is not shipped with the app. Demo clips are mapped by exercise or stretch id, then by coach, in `EX_DEMO` in `app.js`. Tina files stay at `assets/videos/<exercise-id>.mp4`. Add a Karl clip later by dropping `assets/videos/karl/<exercise-id>.mp4` and setting `karl` on that mapping row.
+It is plain HTML, CSS and JavaScript with no build step. Upload the folder contents as they are to any static HTTPS host, in a sub-folder such as `/mot-arete/` (all paths are relative). Files: `index.html`, `styles.css`, `app.js`, `quotes.js`, `sw.js`, `manifest.json`, `icons/`, `assets/videos/`. When you change a file, change the cache name (`mot-arete-v1.4.1`) in `sw.js` so devices pick up the update. The icons are plain PNGs; the script that drew them is not shipped with the app. Demo clips are mapped by exercise or stretch id, then by coach, in `EX_DEMO` in `app.js`. Tina files stay at `assets/videos/<exercise-id>.mp4`. Add a Karl clip later by dropping `assets/videos/karl/<exercise-id>.mp4` and setting `karl` on that mapping row.
 
 To try it locally: `python3 -m http.server 8765`, then open `http://localhost:8765`.
 

@@ -7,6 +7,12 @@
      soon). Tiles are hideable. A small Switch control sits on the Me tile
      only when Shared device mode is on (off by default). Reminders sit
      below the tiles.
+   - v1.4.1: Demo clips can be paused and resumed with a tap, including in
+     a full-screen overlay opened from a small expand button. Closing the
+     overlay leaves the stretch, workout, rest and set timers as they were.
+     iPadOS / iOS WebKit autoplay is more reliable: muted + playsinline,
+     programmatic mute on the element, and a tap-to-play badge if the
+     browser still blocks play().
    - v1.4.0: Live workout and stretch timers can play the same compact
      looping demo, with hide/show. Rest between sets shows an "Up next"
      preview. Demo coach is Tina (Female) or Karl (Male), default Tina.
@@ -79,7 +85,7 @@
    ===================================================================== */
 "use strict";
 
-const APP_VERSION = "1.4.0";
+const APP_VERSION = "1.4.1";
 const KEY = "motarete.v1";
 const LEGACY_KEY = "motgym.v1";   // MOT Gym, copied in once on first launch
 const LEGACY_IDB = "motgym";
@@ -2296,12 +2302,15 @@ function sSrRun() {
 function srBegin(name, steps) {
   if (!steps.length) return;
   ui.sr = { name, steps, i: 0, left: steps[0].secs, end: Date.now() + steps[0].secs * 1000, paused: false, t0: Date.now(), elapsed: 0, done: false };
+  resetDemoPause();
   ui.sheet = "srun"; render();
 }
 function srGo(i) {
   const r = ui.sr; if (!r) return;
   if (i >= r.steps.length) { srFinish(); return; }
-  r.i = Math.max(0, i); r.left = r.steps[r.i].secs; r.end = Date.now() + r.left * 1000; r.paused = false; renderSheet();
+  r.i = Math.max(0, i); r.left = r.steps[r.i].secs; r.end = Date.now() + r.left * 1000; r.paused = false;
+  resetDemoPause();
+  renderSheet();
 }
 function srFinish() {
   const r = ui.sr; if (!r) return;
@@ -2623,13 +2632,13 @@ const A4 = {
     renderSheet();
   },
   /* stretch */
-  stDetail: (el) => { ui.stId = el.dataset.id; ui.sheet = "stdetail"; render(); $("#sheetInner").scrollTop = 0; },
+  stDetail: (el) => { ui.stId = el.dataset.id; ui.sheet = "stdetail"; resetDemoPause(); render(); $("#sheetInner").scrollTop = 0; },
   stStart: (el) => { const m = stOf(el.dataset.id); srBegin(m.name, srSteps({ items: [{ st: m.id, secs: null }] })); },
   srStart: (el) => { const r = db.stretchRoutines.find((x) => x.id === el.dataset.id); if (r) srBegin(r.name, srSteps(r)); },
   srPause: () => { const r = ui.sr; if (!r) return; if (r.paused) { r.end = Date.now() + r.left * 1000; r.paused = false; } else { r.left = (r.end - Date.now()) / 1000; r.paused = true; } renderSheet(); },
   srNext: () => srGo(ui.sr.i + 1),
   srPrev: () => srGo(ui.sr.i - 1),
-  srClose: () => { ui.sr = null; ui.sheet = null; $("#sheet").hidden = true; render(); },
+  srClose: () => { closeDemoFs(true); ui.sr = null; ui.sheet = null; $("#sheet").hidden = true; render(); },
   stNewOpen: () => { ui.newSt = { name: "", area: "Full body", secs: 30, each: false, cue: "" }; render(); },
   newStArea: (el) => { if (ui.newSt) ui.newSt.area = el.dataset.v; render(); },
   newStEach: () => { if (ui.newSt) ui.newSt.each = !ui.newSt.each; render(); },
@@ -2720,7 +2729,9 @@ const ui = {
   picker: {},
   secForm: {},
   eqSeg: "my", rtSeg: "my", stSeg: "my", slKind: "routines", br: null, sr: null, sb: null, newSt: null, stId: null, eqOpen: {}, eqAdd: {},
-  liveDemoHidden: false
+  liveDemoHidden: false,
+  demoFsOpen: false,
+  demoFsVid: null
 };
 ui.rest = null;
 
@@ -2888,6 +2899,7 @@ const phFor = (we, j) => prevFor(we, j) || we.sets[j].ph || null;
 function tick(ei, si) {
   const a = db.active; if (!a) return;
   const we = a.exercises[ei], s = we.sets[si], ex = exOf(we.exId);
+  const beforeMove = currentWorkoutMove();
   if (s.done) { editActive((x) => { x.exercises[ei].sets[si].done = false; }); render(); return; }
   const ph = phFor(we, si), c = clone(s);
   if (ph) fieldsFor(ex.type).forEach(([k]) => { if (getF(c, k) == null && getF(ph, k) != null) setF(c, k, getF(ph, k)); });
@@ -2899,6 +2911,8 @@ function tick(ei, si) {
   // cardio only rests when its routine says so (e.g. SkiErg easy minutes)
   if ((grp.length < 2 || grp[grp.length - 1].k === ei) && (ex.type !== "cardio" || we.rest)) startRest(ui.nextRest);
   if (db.settings.vibrate && navigator.vibrate) navigator.vibrate(30);
+  const afterMove = currentWorkoutMove();
+  if (!beforeMove || !afterMove || beforeMove.id !== afterMove.id) resetDemoPause();
   render();
 }
 
@@ -2928,7 +2942,7 @@ function tgtTxt(s, type) {
   if (type === "duration") return (s.sec != null ? s.sec + "s" : "") + (s.w ? " +" + fN(s.w) + " kg" : "");
   return (s.w != null ? fN(s.w) + " kg" : "") + (s.r != null ? (s.w != null ? " × " : "") + s.r + " reps" : "");
 }
-function closeSheet() { pauseExDemo(); ui.sheet = null; ui.pick = null; ui.exId = null; ui.sr = null; ui.sb = null; ui.stId = null; $("#sheet").hidden = true; }
+function closeSheet() { closeDemoFs(true); pauseExDemo(); ui.sheet = null; ui.pick = null; ui.exId = null; ui.sr = null; ui.sb = null; ui.stId = null; $("#sheet").hidden = true; }
 
 /* ---------------- import / export ---------------- */
 const buildJSON = () => JSON.stringify({ ...db, exportedAt: new Date().toISOString(), note: "MOT Arete backup (jkm-gymlog format). start/end are epoch milliseconds. Weights kg, distance km, durations seconds. Set type N normal, W warm-up, D drop, F failure. e1RM uses Epley." }, null, 1);
@@ -3618,10 +3632,44 @@ function currentWorkoutMove() {
 function nextWorkoutMove() {
   return currentWorkoutMove();
 }
+const DEMO_PAUSE_BADGE = '<span class="ex-demo-paused" hidden aria-hidden="true"><span class="ex-demo-paused-badge"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l11-6.5z"/></svg></span></span>';
+const DEMO_EXPAND_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 4H4v5M15 4h5v5M9 20H4v-5M15 20h5v-5"/></svg>';
+const demoUserPaused = Object.create(null);
+function demoClipKey(v) {
+  return (v && (v.getAttribute("src") || v.currentSrc || v.src)) || "";
+}
+function isDemoUserPaused(v) {
+  return !!(v && v.id && demoUserPaused[v.id] && demoUserPaused[v.id] === demoClipKey(v));
+}
+function setDemoUserPaused(v, on) {
+  if (!v || !v.id) return;
+  if (on) demoUserPaused[v.id] = demoClipKey(v);
+  else delete demoUserPaused[v.id];
+}
+function resetDemoPause() {
+  Object.keys(demoUserPaused).forEach((k) => { delete demoUserPaused[k]; });
+}
+function demoHost(v) {
+  if (!v) return null;
+  return v.closest(".ex-demo-wrap") || v.closest("#demoFs");
+}
+function markDemoPausedUi(v, paused) {
+  const host = demoHost(v);
+  if (!host) return;
+  host.classList.toggle("is-paused", !!paused);
+  const badge = host.querySelector(".ex-demo-paused");
+  if (badge) badge.hidden = !paused;
+  const hit = host.querySelector("[data-act='exDemoToggle']");
+  if (hit) hit.setAttribute("aria-label", paused ? "Play the demo clip" : "Pause the demo clip");
+}
 function demoVideoHtml(id, src, name, wrapClass) {
-  return '<button type="button" class="ex-demo-wrap' + (wrapClass ? " " + wrapClass : "") + '" data-act="exDemoToggle" data-vid="' + id + '" aria-label="Pause or play the demo clip">' +
-    '<video id="' + id + '" class="ex-demo" src="' + esc(src) + '" autoplay muted loop playsinline webkit-playsinline preload="auto" disablepictureinpicture aria-label="Silent looping demo of ' + esc(name) + '"></video>' +
-    '<div class="ex-demo-fallback" hidden>This demo clip could not be loaded.</div></button>';
+  return '<div class="ex-demo-wrap' + (wrapClass ? " " + wrapClass : "") + '">' +
+    '<button type="button" class="ex-demo-hit" data-act="exDemoToggle" data-vid="' + id + '" aria-label="Pause or play the demo clip">' +
+      '<video id="' + id + '" class="ex-demo" src="' + esc(src) + '" autoplay muted loop playsinline webkit-playsinline="true" preload="auto" disablepictureinpicture aria-label="Silent looping demo of ' + esc(name) + '"></video>' +
+      DEMO_PAUSE_BADGE +
+    "</button>" +
+    '<button type="button" class="ex-demo-expand" data-act="exDemoExpand" data-vid="' + id + '" aria-label="Expand demo video">' + DEMO_EXPAND_ICON + "</button>" +
+    '<div class="ex-demo-fallback" hidden>This demo clip could not be loaded.</div></div>';
 }
 function liveDemoHtml(move, opts) {
   if (!move) return "";
@@ -3676,32 +3724,75 @@ function exDemoHtml(ex) {
     '<div class="muted ex-demo-note">Silent looping clip. Tap to pause or play.</div></div>';
 }
 function pauseExDemo() {
-  document.querySelectorAll("video.ex-demo").forEach((v) => { try { v.pause(); } catch (e) { /* ignore */ } });
+  document.querySelectorAll("video.ex-demo, video.demo-fs-video").forEach((v) => { try { v.pause(); } catch (e) { /* ignore */ } });
 }
-function startOneDemo(v) {
-  if (!v || v.hidden) return;
+function armDemoVideo(v) {
+  if (!v) return;
   v.muted = true;
   v.defaultMuted = true;
   v.playsInline = true;
+  v.loop = true;
+  v.autoplay = true;
+  v.preload = "auto";
+  v.setAttribute("muted", "");
   v.setAttribute("playsinline", "");
-  v.setAttribute("webkit-playsinline", "");
+  v.setAttribute("webkit-playsinline", "true");
+  v.setAttribute("loop", "");
+  v.setAttribute("autoplay", "");
+  v.setAttribute("preload", "auto");
+}
+function tryPlayDemo(v) {
+  if (!v || v.hidden) return;
+  armDemoVideo(v);
+  if (ui.demoFsOpen && v.id === ui.demoFsVid) {
+    try { v.pause(); } catch (e) { /* ignore */ }
+    markDemoPausedUi(v, false);
+    return;
+  }
+  if (isDemoUserPaused(v)) {
+    try { v.pause(); } catch (e) { /* ignore */ }
+    markDemoPausedUi(v, true);
+    return;
+  }
+  const p = v.play();
+  if (p && p.then) {
+    p.then(() => { markDemoPausedUi(v, false); }).catch(() => { markDemoPausedUi(v, true); });
+  } else {
+    markDemoPausedUi(v, !!v.paused);
+  }
+}
+function startOneDemo(v) {
+  if (!v || v.hidden) return;
+  armDemoVideo(v);
   const wrap = v.closest(".ex-demo-wrap");
   const fb = wrap && wrap.querySelector(".ex-demo-fallback");
   const fail = () => {
     if (wrap) wrap.classList.add("is-fallback");
     if (fb) fb.hidden = false;
     v.hidden = true;
+    markDemoPausedUi(v, false);
   };
   v.onerror = fail;
-  const p = v.play();
-  if (p && p.catch) p.catch(() => { /* Autoplay can wait for a tap; the first frame still shows. */ });
+  v.onloadeddata = () => { if (!isDemoUserPaused(v)) tryPlayDemo(v); };
+  v.oncanplay = () => { if (!isDemoUserPaused(v)) tryPlayDemo(v); };
+  v.onplay = () => { markDemoPausedUi(v, false); };
+  v.onpause = () => {
+    if (v.id === "demoFsVid") {
+      if (!ui.demoFsOpen) { markDemoPausedUi(v, false); return; }
+      if (!v.ended) markDemoPausedUi(v, true);
+      return;
+    }
+    if (ui.demoFsOpen && v.id === ui.demoFsVid) { markDemoPausedUi(v, false); return; }
+    if (!v.ended) markDemoPausedUi(v, true);
+  };
+  tryPlayDemo(v);
 }
 function startExDemo() {
   document.querySelectorAll("video.ex-demo").forEach(startOneDemo);
 }
 function captureDemoVideos() {
   return Array.from(document.querySelectorAll("video.ex-demo")).map((v) => ({
-    id: v.id, src: v.getAttribute("src") || "", time: v.currentTime || 0, paused: !!(v.paused && v.currentTime > 0)
+    id: v.id, src: v.getAttribute("src") || "", time: v.currentTime || 0, paused: isDemoUserPaused(v)
   }));
 }
 function restoreDemoVideos(prev) {
@@ -3709,12 +3800,21 @@ function restoreDemoVideos(prev) {
   (prev || []).forEach((x) => { if (x.id) bag[x.id] = x; });
   document.querySelectorAll("video.ex-demo").forEach((v) => {
     const old = bag[v.id];
-    if (old && old.src && old.src === v.getAttribute("src") && old.time) {
+    const src = v.getAttribute("src") || "";
+    if (old && old.src && old.src !== src) setDemoUserPaused(v, false);
+    if (old && old.src && old.src === src && old.time) {
       try { v.currentTime = old.time; } catch (e) { /* ignore */ }
     }
-    if (old && old.paused && old.src === v.getAttribute("src")) v.pause();
-    else startOneDemo(v);
+    if (old && old.paused && old.src === src) setDemoUserPaused(v, true);
+    if (ui.demoFsOpen && ui.demoFsVid === v.id) {
+      try { v.pause(); } catch (e) { /* ignore */ }
+      markDemoPausedUi(v, false);
+    } else if (isDemoUserPaused(v)) {
+      try { v.pause(); } catch (e) { /* ignore */ }
+      markDemoPausedUi(v, true);
+    } else startOneDemo(v);
   });
+  refreshDemoFs();
 }
 let restDemoKey = "";
 function paintRestDemo() {
@@ -3726,6 +3826,7 @@ function paintRestDemo() {
   if (!info) {
     if (!el.hidden) { pauseNamedDemo("restDemoVid"); el.hidden = true; el.innerHTML = ""; restDemoKey = ""; }
     document.body.classList.remove("rest-demo", "rest-demo-hidden");
+    refreshDemoFs();
     return;
   }
   const hidden = !!ui.liveDemoHidden;
@@ -3733,15 +3834,118 @@ function paintRestDemo() {
   document.body.classList.add("rest-demo");
   document.body.classList.toggle("rest-demo-hidden", hidden);
   el.hidden = false;
-  if (key === restDemoKey && el.innerHTML) return;
+  if (key === restDemoKey && el.innerHTML) {
+    if (ui.demoFsOpen && ui.demoFsVid === "restDemoVid") {
+      const inline = document.getElementById("restDemoVid");
+      if (inline) try { inline.pause(); } catch (e) { /* ignore */ }
+    }
+    return;
+  }
+  if (key !== restDemoKey) resetDemoPause();
   restDemoKey = key;
   el.innerHTML = liveDemoHtml(move, { compact: true, upNext: true });
   if (!hidden) startOneDemo(document.getElementById("restDemoVid"));
+  refreshDemoFs();
 }
 function pauseNamedDemo(id) {
   const v = document.getElementById(id);
   if (!v) return;
   try { v.pause(); } catch (e) { /* ignore */ }
+}
+function toggleDemoPlayback(id) {
+  const v = document.getElementById(id);
+  if (!v || v.hidden) return;
+  if (v.paused) {
+    setDemoUserPaused(v, false);
+    if (id === "demoFsVid") {
+      const inline = ui.demoFsVid && document.getElementById(ui.demoFsVid);
+      if (inline) setDemoUserPaused(inline, false);
+    }
+    startOneDemo(v);
+  } else {
+    setDemoUserPaused(v, true);
+    if (id === "demoFsVid") {
+      const inline = ui.demoFsVid && document.getElementById(ui.demoFsVid);
+      if (inline) setDemoUserPaused(inline, true);
+    }
+    try { v.pause(); } catch (e) { /* ignore */ }
+    markDemoPausedUi(v, true);
+  }
+}
+function openDemoFs(vid) {
+  const src = document.getElementById(vid);
+  const box = document.getElementById("demoFs");
+  const fs = document.getElementById("demoFsVid");
+  if (!src || src.hidden || !box || !fs) return;
+  ui.demoFsOpen = true;
+  ui.demoFsVid = vid;
+  const clip = src.getAttribute("src") || "";
+  const paused = isDemoUserPaused(src);
+  const time = src.currentTime || 0;
+  fs.setAttribute("src", clip);
+  armDemoVideo(fs);
+  fs.muted = true;
+  fs.defaultMuted = true;
+  try { fs.currentTime = time; } catch (e) { /* ignore */ }
+  box.hidden = false;
+  document.body.classList.add("demo-fs-on");
+  try { src.pause(); } catch (e) { /* ignore */ }
+  markDemoPausedUi(src, false);
+  if (paused) {
+    setDemoUserPaused(fs, true);
+    try { fs.pause(); } catch (e) { /* ignore */ }
+    markDemoPausedUi(fs, true);
+  } else {
+    setDemoUserPaused(fs, false);
+    startOneDemo(fs);
+    const applyTime = () => { try { if (time) fs.currentTime = time; } catch (e) { /* ignore */ } };
+    fs.addEventListener("loadeddata", applyTime, { once: true });
+  }
+}
+function closeDemoFs(silent) {
+  const box = document.getElementById("demoFs");
+  const fs = document.getElementById("demoFsVid");
+  if (!ui.demoFsOpen && (!box || box.hidden)) return;
+  const vid = ui.demoFsVid;
+  const src = vid ? document.getElementById(vid) : null;
+  const paused = !!(fs && isDemoUserPaused(fs));
+  const time = fs ? (fs.currentTime || 0) : 0;
+  ui.demoFsOpen = false;
+  ui.demoFsVid = null;
+  document.body.classList.remove("demo-fs-on");
+  if (box) box.hidden = true;
+  if (fs) {
+    try { fs.pause(); } catch (e) { /* ignore */ }
+    setDemoUserPaused(fs, false);
+    markDemoPausedUi(fs, false);
+  }
+  if (silent || !src) return;
+  try { if (time) src.currentTime = time; } catch (e) { /* ignore */ }
+  if (paused) {
+    setDemoUserPaused(src, true);
+    try { src.pause(); } catch (e) { /* ignore */ }
+    markDemoPausedUi(src, true);
+  } else {
+    setDemoUserPaused(src, false);
+    startOneDemo(src);
+  }
+}
+function refreshDemoFs() {
+  if (!ui.demoFsOpen) return;
+  let src = ui.demoFsVid ? document.getElementById(ui.demoFsVid) : null;
+  if (!src || src.hidden) {
+    src = document.getElementById("liveDemo") || document.getElementById("restDemoVid") || document.getElementById("exDemo");
+    if (src && !src.hidden) ui.demoFsVid = src.id;
+  }
+  const fs = document.getElementById("demoFsVid");
+  if (!src || src.hidden || !fs) { closeDemoFs(true); return; }
+  const clip = src.getAttribute("src") || "";
+  try { src.pause(); } catch (e) { /* ignore */ }
+  if ((fs.getAttribute("src") || "") !== clip) {
+    setDemoUserPaused(fs, false);
+    fs.setAttribute("src", clip);
+    startOneDemo(fs);
+  }
 }
 
 
@@ -3979,7 +4183,7 @@ function render() {
 }
 function renderSheet() {
   const el = $("#sheet");
-  if (!ui.sheet) { pauseNamedDemo("exDemo"); pauseNamedDemo("liveDemo"); el.hidden = true; return; }
+  if (!ui.sheet) { pauseNamedDemo("exDemo"); pauseNamedDemo("liveDemo"); el.hidden = true; refreshDemoFs(); return; }
   const inner = $("#sheetInner"), top = inner.scrollTop;
   const prevDemos = captureDemoVideos();
   inner.innerHTML = ui.sheet === "picker" ? sPicker() : ui.sheet === "builder" ? sBuilder() : ui.sheet === "tools" ? sTools() : ui.sheet === "srun" ? sSrRun() : ui.sheet === "stdetail" ? sStDetail() : ui.sheet === "sbuilder" ? sSrBuilder() : sExDetail();
@@ -4118,17 +4322,25 @@ const A = {
   delBP: (el) => twoTap("delbp" + el.dataset.id, () => { update((d) => { d.bp = d.bp.filter((x) => x.id !== el.dataset.id); }); render(); }),
   /* exercises */
   newExOpen: () => { const f = F("ex"); ui.newEx = { name: f.q || "", part: f.mu || "Other", type: "weight", cat: EX_CATS.includes(f.part) ? f.part : "" }; render(); },
-  exDetail: (el) => { ui.exId = el.dataset.id; ui.metric = ""; ui.sheet = "exDetail"; render(); $("#sheetInner").scrollTop = 0; },
+  exDetail: (el) => { ui.exId = el.dataset.id; ui.metric = ""; ui.sheet = "exDetail"; resetDemoPause(); render(); $("#sheetInner").scrollTop = 0; },
   metric: (el) => { ui.metric = el.dataset.v; renderSheet(); },
   exDemoToggle: (el) => {
     const id = (el && el.dataset && el.dataset.vid) || "exDemo";
-    const v = document.getElementById(id);
-    if (!v || v.hidden) return;
-    if (v.paused) startOneDemo(v); else v.pause();
+    toggleDemoPlayback(id);
+  },
+  exDemoExpand: (el, e) => {
+    if (e) { e.preventDefault(); e.stopPropagation(); }
+    openDemoFs((el && el.dataset && el.dataset.vid) || "exDemo");
+  },
+  exDemoFsClose: (el, e) => {
+    if (e) { e.preventDefault(); e.stopPropagation(); }
+    closeDemoFs();
   },
   liveDemoToggle: () => {
     ui.liveDemoHidden = !ui.liveDemoHidden;
     restDemoKey = "";
+    resetDemoPause();
+    if (ui.demoFsOpen) closeDemoFs(true);
     if (ui.sheet === "srun") renderSheet();
     else render();
     paintRestDemo();
@@ -4137,6 +4349,7 @@ const A = {
     const v = el.dataset.v === "karl" ? "karl" : "tina";
     update((d) => { d.settings.demoCoach = v; });
     restDemoKey = "";
+    resetDemoPause();
     if (ui.sheet) renderSheet();
     else render();
     paintRestDemo();
@@ -4816,7 +5029,7 @@ function wire() {
     const el = e.target.closest("[data-act]");
     if (el && el.getAttribute("type") === "submit" && (el.form || el.closest("form"))) return; // the form's submit event handles it
     if (el && A[el.dataset.act] && !el.disabled) {
-      const r = A[el.dataset.act](el);
+      const r = A[el.dataset.act](el, e);
       if (r && r.then) r.catch((err) => { console.error(err); toast("Something went wrong"); });
     }
   });
