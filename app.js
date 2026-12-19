@@ -699,9 +699,11 @@ function exDemoInfo(id) {
   return null;
 }
 const exDemoSrc = (id) => { const info = exDemoInfo(id); return info ? info.src : ""; };
-function demoCoachPickerHtml(compact) {
+function demoCoachPickerHtml(mode) {
   const cur = demoCoach();
-  return '<div class="seg demo-coach-seg' + (compact ? " compact" : "") + '" role="group" aria-label="Demo coach">' +
+  const inline = mode === "inline";
+  const compact = mode === true || mode === "compact" || inline;
+  return '<div class="seg demo-coach-seg' + (inline ? " inline" : compact ? " compact" : "") + '" role="group" aria-label="Demo coach">' +
     DEMO_COACHES.map((c) => '<button type="button" class="' + (cur === c.id ? "on" : "") + '" data-act="demoCoach" data-v="' + c.id + '" aria-pressed="' + (cur === c.id) + '" aria-label="' + c.label + '">' + (compact ? c.short : c.label) + "</button>").join("") +
     "</div>";
 }
@@ -2279,11 +2281,12 @@ function sSrRun() {
   const r = ui.sr, st = r.steps[r.i];
   if (r.done) return '<div class="sheet-head"><button class="btn sm" data-act="srClose">✕</button><h2>' + esc(r.name) + '</h2></div><div class="card" style="text-align:center"><div class="h3">Done</div><div class="muted">' + r.steps.length + " step" + (r.steps.length === 1 ? "" : "s") + " · " + fmtMin(Math.round(r.elapsed)) + " logged.</div></div><button class=\"btn pri big block\" data-act=\"srClose\">Close</button>";
   const nxt = r.steps[r.i + 1];
-  const demo = liveDemoHtml(st, { compact: true, stretch: true });
-  const clockHtml = '<div class="srclock" id="srClock">' + clock(Math.ceil(r.left)) + "</div>";
+  const clockTxt = clock(Math.ceil(r.left));
+  const demo = liveDemoHtml(st, { compact: true, stretch: true, clock: clockTxt });
+  const clockHtml = '<div class="srclock" id="srClock">' + clockTxt + "</div>";
   return '<div class="sheet-head"><button class="btn sm" data-act="srClose">✕</button><h2>' + esc(r.name) + '</h2></div>' +
     '<div class="muted" style="text-align:center">Step ' + (r.i + 1) + " of " + r.steps.length + '</div>' +
-    (demo ? '<div class="sr-demo-row">' + clockHtml + demo + "</div>" : clockHtml) +
+    (demo || clockHtml) +
     '<div class="srbar"><div id="srFill"></div></div>' +
     '<div class="card" style="text-align:center"><div class="h3">' + esc(st.name) + (st.side ? " · " + st.side : "") + '</div><div>' + esc(st.cue || "") + "</div></div>" +
     '<div class="row"><button class="btn grow" data-act="srPrev"' + (r.i ? "" : " disabled") + '>‹ Back</button><button class="btn pri grow" data-act="srPause">' + (r.paused ? "Resume" : "Pause") + '</button><button class="btn grow" data-act="srNext">Skip ›</button></div>' +
@@ -3619,6 +3622,11 @@ function demoVideoHtml(id, src, name, wrapClass) {
     '<video id="' + id + '" class="ex-demo" src="' + esc(src) + '" autoplay muted loop playsinline webkit-playsinline preload="auto" disablepictureinpicture aria-label="Silent looping demo of ' + esc(name) + '"></video>' +
     '<div class="ex-demo-fallback" hidden>This demo clip could not be loaded.</div></button>';
 }
+function liveDemoHeadHtml(labelHtml, hidden) {
+  return '<div class="live-demo-head">' + labelHtml +
+    (hidden ? "" : demoCoachPickerHtml("inline")) +
+    '<button type="button" class="btn sm live-demo-hide" data-act="liveDemoToggle">' + (hidden ? "Show demo" : "Hide") + "</button></div>";
+}
 function liveDemoHtml(move, opts) {
   if (!move) return "";
   const info = exDemoInfo(move.id);
@@ -3627,20 +3635,19 @@ function liveDemoHtml(move, opts) {
   const compact = !!(opts && opts.compact);
   const upNext = !!(opts && opts.upNext);
   const stretch = !!(opts && opts.stretch);
-  const title = upNext ? "Up next" : "Demo";
-  let h = '<div class="card live-demo-card' + (hidden ? " is-hidden" : "") + (stretch ? " stretch-demo" : "") + '">';
-  if (stretch) {
-    h += '<button type="button" class="btn sm block live-demo-toggle" data-act="liveDemoToggle">' + (hidden ? "Show demo" : "Hide demo") + "</button>";
-  } else {
-    h += '<div class="row live-demo-head"><div class="h3 grow" style="margin:0">' + title + (upNext ? ": " + esc(move.name) : "") + "</div>" +
-      '<button type="button" class="btn sm" data-act="liveDemoToggle">' + (hidden ? "Show demo" : "Hide demo") + "</button></div>";
+  if (stretch && hidden) {
+    return '<div class="srclock" id="srClock">' + esc((opts && opts.clock) || "") + "</div>" +
+      '<div class="sr-demo-show"><button type="button" class="btn sm live-demo-hide" data-act="liveDemoToggle">Show demo</button></div>';
   }
+  const title = upNext ? "Up next: " + esc(move.name) : "Demo";
+  const label = stretch
+    ? '<div class="srclock srclock-live" id="srClock">' + esc((opts && opts.clock) || "") + "</div>"
+    : '<div class="live-demo-label">' + title + "</div>";
+  let h = '<div class="card live-demo-card' + (hidden ? " is-hidden" : "") + (stretch ? " stretch-demo" : "") + (upNext ? " up-next-demo" : "") + '">';
+  h += liveDemoHeadHtml(label, hidden);
   if (!hidden) {
-    h += demoCoachPickerHtml(true);
-    h += '<div class="live-demo-body">' + demoVideoHtml(upNext ? "restDemoVid" : "liveDemo", info.src, move.name, compact ? "live-demo-wrap" : "") +
-      (upNext ? '<div class="live-demo-meta"><div style="font-weight:800">' + esc(move.name) + '</div><div class="muted">Watch the next move while you rest.</div>' + demoFallbackNote(info) + "</div>" : "") +
-      "</div>";
-    if (!upNext) h += demoFallbackNote(info);
+    h += '<div class="live-demo-body">' + demoVideoHtml(upNext ? "restDemoVid" : "liveDemo", info.src, move.name, compact ? "live-demo-wrap" : "") + "</div>";
+    h += demoFallbackNote(info);
   }
   return h + "</div>";
 }
