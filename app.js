@@ -7,10 +7,12 @@
      soon). Tiles are hideable. A small Switch control sits on the Me tile
      only when Shared device mode is on (off by default). Reminders sit
      below the tiles.
-   - v1.3.9: Exercise detail can play a silent looping demo clip. The first
-     five Tina demos are Kettlebell Swing (Two Hand), Pistol Squat,
-     Deadlift (Barbell), Overhead Squat (Barbell) and Power Clean (Barbell).
-     Clips live in assets/videos and are keyed by exercise id, so later
+   - v1.3.9: Exercise and stretch detail can play a silent looping demo clip.
+     Ten Tina demos: Kettlebell Swing (Two Hand), Pistol Squat, Deadlift
+     (Barbell), Overhead Squat (Barbell), Power Clean (Barbell), and the
+     Athlean-X Daily 5 moves (hip rotations, QL stretch, squat reach, deep
+     squat with hamstring stretch, hip flexor stretch). Clips live in
+     assets/videos and are keyed by exercise or stretch id, so later
      batches only need a new file and one mapping row.
    - v1.3.8: Stretching Library gains Athlean-X Daily 5 Exercises 31/05/26,
      a five-minute floor routine with no kit, plus its five moves. The same
@@ -642,15 +644,26 @@ function seedExercises() {
 }
 const EXLIB_CAT = {}; // id -> category for the shipped library
 EXLIB.forEach(([name, cat]) => { EXLIB_CAT["x-" + slug(name)] = cat; });
-/* Silent looping demo clips, keyed by exercise id. Filename matches the id.
-   To add a later batch (Tina, Athlean 5, and so on): drop assets/videos/<id>.mp4
-   and add one row here. Exercises with no row keep the usual detail sheet. */
+/* Silent looping demo clips, keyed by exercise or stretch id. Filename matches
+   the exercise-library id. To add a later batch: drop assets/videos/<id>.mp4
+   and add one row here. Moves with no row keep the usual detail sheet.
+   Athlean 5 stretch ids alias the same files as the Mobility library rows. */
 const EX_DEMO = {
   "x-deadlift-barbell": "x-deadlift-barbell.mp4",
   "x-kettlebell-swing-two-hand": "x-kettlebell-swing-two-hand.mp4",
   "x-overhead-squat-barbell": "x-overhead-squat-barbell.mp4",
   "x-pistol-squat": "x-pistol-squat.mp4",
-  "x-power-clean-barbell": "x-power-clean-barbell.mp4"
+  "x-power-clean-barbell": "x-power-clean-barbell.mp4",
+  "x-hip-rotations-deep-hip-flexion": "x-hip-rotations-deep-hip-flexion.mp4",
+  "x-ql-stretch": "x-ql-stretch.mp4",
+  "x-squat-reach": "x-squat-reach.mp4",
+  "x-deep-squat-with-hamstring-stretch": "x-deep-squat-with-hamstring-stretch.mp4",
+  "x-hip-flexor-stretch-lunge-shift": "x-hip-flexor-stretch-lunge-shift.mp4",
+  "st-hip-rotations": "x-hip-rotations-deep-hip-flexion.mp4",
+  "st-ql-stretch": "x-ql-stretch.mp4",
+  "st-squat-reach": "x-squat-reach.mp4",
+  "st-deep-squat-hamstring": "x-deep-squat-with-hamstring-stretch.mp4",
+  "st-hip-flexor-shift": "x-hip-flexor-stretch-lunge-shift.mp4"
 };
 const exDemoSrc = (id) => { const file = EX_DEMO[id]; return file ? "assets/videos/" + file : ""; };
 function defaults() {
@@ -2189,6 +2202,7 @@ function sStDetail() {
   const m = stOf(ui.stId);
   return '<div class="sheet-head"><button class="btn sm" data-act="sheetClose">✕</button><h2>' + esc(m.name) + "</h2></div>" +
     '<div class="muted" style="margin-bottom:8px">' + m.area + " · " + m.secs + " s" + (m.each ? " each side" : "") + (m.custom ? " · custom" : "") + "</div>" +
+    exDemoHtml(m) +
     ((m.needs || []).length ? '<div class="row" style="margin-bottom:10px">' + kitBadges(m.needs) + "</div>" : '<div class="muted" style="margin-bottom:10px">No kit needed.</div>') +
     '<div class="card"><div>' + esc(m.cue || "No notes yet.") + "</div></div>" +
     '<button class="btn pri big block" data-act="stStart" data-id="' + m.id + '">▶ Start timer</button>' +
