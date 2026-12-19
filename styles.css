@@ -385,6 +385,16 @@ select.f { appearance: auto; }
   border: 1px solid var(--line);
   cursor: pointer;
 }
+.ex-demo-hit {
+  display: block;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  position: relative;
+  cursor: pointer;
+}
 .ex-demo {
   display: block;
   width: 100%;
@@ -401,8 +411,65 @@ select.f { appearance: auto; }
   aspect-ratio: auto;
   width: 100%;
 }
+.ex-demo-wrap.is-fallback .ex-demo-hit,
+.ex-demo-wrap.is-fallback .ex-demo-expand { display: none; }
 .ex-demo-fallback { padding: 18px 14px; text-align: center; color: var(--muted); font-weight: 700; }
 .ex-demo-note { margin-top: 8px; text-align: center; font-size: 13px; }
+
+/* v1.4.1: tap to pause, expand overlay, paused badge */
+.ex-demo-paused {
+  position: absolute; inset: 0;
+  display: grid; place-items: center;
+  pointer-events: none;
+}
+.ex-demo-paused[hidden] { display: none; }
+.ex-demo-paused-badge {
+  width: 46px; height: 46px; border-radius: 50%;
+  display: grid; place-items: center;
+  background: rgba(12, 16, 24, .42);
+  color: #fff;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, .18);
+}
+.ex-demo-paused-badge svg { width: 22px; height: 22px; margin-left: 2px; fill: currentColor; }
+.ex-demo-expand {
+  position: absolute; top: 6px; right: 6px; z-index: 3;
+  width: 36px; height: 36px; min-width: 36px; min-height: 36px;
+  padding: 0; border: 0; border-radius: 10px;
+  display: grid; place-items: center;
+  background: rgba(12, 16, 24, .46);
+  color: #fff;
+  cursor: pointer;
+}
+.ex-demo-expand svg { width: 18px; height: 18px; }
+body.demo-fs-on { overflow: hidden; }
+#demoFs {
+  position: fixed; inset: 0; z-index: 90;
+  background: #0b0d12;
+  display: flex; align-items: center; justify-content: center;
+}
+#demoFs[hidden] { display: none; }
+.demo-fs-hit {
+  width: 100%; height: 100%;
+  display: flex; align-items: center; justify-content: center;
+}
+.demo-fs-video {
+  display: block;
+  width: 100%; height: 100%;
+  object-fit: contain;
+  background: #0b0d12;
+}
+#demoFs .ex-demo-paused-badge { width: 58px; height: 58px; }
+#demoFs .ex-demo-paused-badge svg { width: 26px; height: 26px; }
+.demo-fs-close {
+  position: absolute; z-index: 2;
+  top: calc(10px + env(safe-area-inset-top, 0px));
+  right: calc(10px + env(safe-area-inset-right, 0px));
+  width: 48px; height: 48px;
+  border: 0; border-radius: 50%;
+  background: rgba(255, 255, 255, .16);
+  color: #fff; font-size: 26px; font-weight: 700; line-height: 1;
+  display: grid; place-items: center;
+}
 
 /* v1.4.0: Demo coach picker, live timer clip, rest "Up next" preview */
 .demo-coach-seg { margin: 8px 0 10px; }
@@ -441,6 +508,10 @@ select.f { appearance: auto; }
   margin: 0 auto;
   background: transparent;
   border-radius: 14px;
+}
+.live-demo-wrap .ex-demo-hit {
+  width: auto;
+  height: auto;
 }
 .live-demo-wrap .ex-demo {
   width: auto;

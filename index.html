@@ -66,6 +66,15 @@
   <!-- Full-screen sheet for pickers, routine builder, exercise detail -->
   <div id="sheet" hidden><div id="sheetInner"></div></div>
 
+  <!-- Full-device demo overlay: looping clip fitted to the screen, tap to pause -->
+  <div id="demoFs" hidden>
+    <button type="button" class="ex-demo-hit demo-fs-hit" data-act="exDemoToggle" data-vid="demoFsVid" aria-label="Pause or play the demo clip">
+      <video id="demoFsVid" class="demo-fs-video" muted loop playsinline webkit-playsinline="true" preload="auto" disablepictureinpicture aria-label="Full-screen silent looping demo"></video>
+      <span class="ex-demo-paused" hidden aria-hidden="true"><span class="ex-demo-paused-badge"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l11-6.5z"/></svg></span></span>
+    </button>
+    <button type="button" class="demo-fs-close" data-act="exDemoFsClose" aria-label="Close full-screen demo">✕</button>
+  </div>
+
   <!-- Short status messages -->
   <div id="toast" hidden></div>
 
