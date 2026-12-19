@@ -456,17 +456,40 @@ select.f { appearance: auto; }
   /* keep the full 9:16 frame above the rest bar on a 390×844 screen */
   max-height: 248px;
 }
-.stretch-demo { padding: 8px; margin-bottom: 8px; }
-.stretch-demo .srclock-live {
-  flex: 1; min-width: 0; margin: 0; text-align: left;
-  font-size: 36px; font-weight: 800; line-height: 1;
-  color: var(--acc); font-variant-numeric: tabular-nums;
-  font-family: var(--serif);
+.stretch-demo {
+  display: flex; align-items: stretch; gap: 10px;
+  padding: 8px; margin-bottom: 8px;
 }
+.stretch-demo-side {
+  flex: 1; min-width: 0;
+  display: flex; flex-direction: column; justify-content: space-between;
+  gap: 8px;
+}
+.stretch-demo-controls { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.stretch-demo-lab {
+  font-size: 11px; font-weight: 800; letter-spacing: .08em; text-transform: uppercase;
+  color: var(--muted);
+}
+.stretch-demo .demo-coach-seg.inline { display: flex; width: 100%; }
+.stretch-demo .demo-coach-seg.inline button { flex: 1; padding: 0 6px; }
+.stretch-demo-hide { width: 100%; min-height: 34px; }
+.stretch-demo .demo-fallback-note { margin: 0; font-size: 11px; line-height: 1.25; text-align: left; }
+.stretch-clock-box {
+  background: #f3ead7; border: 1px solid var(--line); border-radius: 14px;
+  padding: 10px 6px; text-align: center;
+}
+.stretch-clock-box .srclock {
+  margin: 0; font-size: clamp(34px, 11vw, 46px); font-weight: 800; line-height: 1;
+  color: var(--acc); font-variant-numeric: tabular-nums; font-family: var(--serif);
+}
+.stretch-demo-video { flex: none; display: flex; align-items: stretch; }
+.stretch-demo .live-demo-wrap { margin: 0; height: 100%; }
 .stretch-demo .live-demo-wrap .ex-demo {
-  height: min(42vh, 280px);
+  height: min(46vh, 355px);
   width: auto;
-  max-width: min(100%, 168px);
+  max-width: none;
+  aspect-ratio: 9 / 16;
+  object-fit: cover;
 }
 .sr-demo-show { text-align: center; margin: -2px 0 8px; }
 #restDemo {
@@ -487,7 +510,7 @@ select.f { appearance: auto; }
   .live-demo-card:not(.stretch-demo):not(.up-next-demo) .live-demo-wrap .ex-demo {
     max-width: min(62vw, 200px); max-height: 220px;
   }
-  .stretch-demo .live-demo-wrap .ex-demo { height: min(36vh, 230px); max-width: 140px; }
+  .stretch-demo .live-demo-wrap .ex-demo { height: min(40vh, 300px); }
   #restDemo .live-demo-wrap .ex-demo { height: 190px; max-width: 116px; }
   body.rest-demo { padding-bottom: calc(var(--tabH) + var(--safeB) + 340px); }
 }

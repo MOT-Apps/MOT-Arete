@@ -3639,12 +3639,23 @@ function liveDemoHtml(move, opts) {
     return '<div class="srclock" id="srClock">' + esc((opts && opts.clock) || "") + "</div>" +
       '<div class="sr-demo-show"><button type="button" class="btn sm live-demo-hide" data-act="liveDemoToggle">Show demo</button></div>';
   }
+  if (stretch) {
+    return '<div class="card live-demo-card stretch-demo">' +
+      '<div class="stretch-demo-side">' +
+        '<div class="stretch-demo-controls">' +
+          '<div class="stretch-demo-lab">Demo</div>' +
+          demoCoachPickerHtml("inline") +
+          '<button type="button" class="btn sm live-demo-hide stretch-demo-hide" data-act="liveDemoToggle">Hide demo</button>' +
+          demoFallbackNote(info) +
+        "</div>" +
+        '<div class="stretch-clock-box"><div class="srclock" id="srClock">' + esc((opts && opts.clock) || "") + "</div></div>" +
+      "</div>" +
+      '<div class="stretch-demo-video">' + demoVideoHtml("liveDemo", info.src, move.name, "live-demo-wrap") + "</div>" +
+    "</div>";
+  }
   const title = upNext ? "Up next: " + esc(move.name) : "Demo";
-  const label = stretch
-    ? '<div class="srclock srclock-live" id="srClock">' + esc((opts && opts.clock) || "") + "</div>"
-    : '<div class="live-demo-label">' + title + "</div>";
-  let h = '<div class="card live-demo-card' + (hidden ? " is-hidden" : "") + (stretch ? " stretch-demo" : "") + (upNext ? " up-next-demo" : "") + '">';
-  h += liveDemoHeadHtml(label, hidden);
+  let h = '<div class="card live-demo-card' + (hidden ? " is-hidden" : "") + (upNext ? " up-next-demo" : "") + '">';
+  h += liveDemoHeadHtml('<div class="live-demo-label">' + title + "</div>", hidden);
   if (!hidden) {
     h += '<div class="live-demo-body">' + demoVideoHtml(upNext ? "restDemoVid" : "liveDemo", info.src, move.name, compact ? "live-demo-wrap" : "") + "</div>";
     h += demoFallbackNote(info);
